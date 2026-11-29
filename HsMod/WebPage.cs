@@ -463,23 +463,28 @@ namespace HsMod
             return Template("Collection", body);
         }
 
-        // 列出没用的卡里可以分解的卡；分解只在勾选、点按钮并确认后由 Utils.Disenchanter 执行
+        // 列出可以分解的卡（多余张数，或用得很少的卡），同一张卡的各个版本合成一行；分解只在勾选、点按钮并确认后由 Utils.Disenchanter 执行
         public static StringBuilder DisenchantPage()
         {
-            string body = @"<h3 style=""text-align: center;"">分解没用的卡</h3>";
+            string body = @"<h3 style=""text-align: center;"">卡牌分解</h3>";
+            int setFilterAt = body.Length;   // 扩展包筛选要等算出清单后才知道有哪些扩展包，最后插到标题下面
             try
             {
                 var settings = Utils.DisenchantSettings.Get();
-                // 页面自己的设置：最少对局数、范围。保存走带校验的 POST，保存后刷新页面
+                bool extraScope = settings.scope != Utils.DisenchantSettings.ScopeAll;
+                // 页面自己的设置：最少对局数、范围、优先保留。保存走带校验的 POST，保存后刷新页面
+                string keepOptions = string.Join("", new[] { TAG_PREMIUM.GOLDEN, TAG_PREMIUM.NORMAL, TAG_PREMIUM.SIGNATURE, TAG_PREMIUM.DIAMOND }
+                    .Select(p => $@"<option value=""{p}""{(settings.keepFirst == p.ToString() ? " selected" : "")}>{Utils.UsedCards.PremiumName(p)}</option>"));
                 body += $@"<p>最少对局数 <input type=""number"" id=""hsMinGames"" min=""0"" value=""{settings.minGames}"" style=""width: 7em;"" />
-范围 <select id=""hsScope"">
-<option value=""golden""{(settings.allCards ? "" : " selected")}>金卡（只列同时有普通版的，普通版保留）</option>
-<option value=""all""{(settings.allCards ? " selected" : "")}>所有没用的卡（普通版、金卡分开列）</option>
+范围 <select id=""hsScope"" onchange=""document.getElementById('hsKeepWrap').style.display = this.value === 'all' ? 'none' : ''"">
+<option value=""{Utils.DisenchantSettings.ScopeExtra}""{(extraScope ? " selected" : "")}>多余张数（传说保留 1 张，其他保留 2 张）</option>
+<option value=""{Utils.DisenchantSettings.ScopeAll}""{(extraScope ? "" : " selected")}>用得很少（不到最少对局数的卡，各版本全部分解）</option>
 </select>
+<span id=""hsKeepWrap""{(extraScope ? "" : @" style=""display: none;""")}>优先保留 <select id=""hsKeepFirst"">{keepOptions}</select></span>
 <button onclick=""hsSaveSettings()"">保存</button></p>
 <script>
 function hsSaveSettings() {{
-  var body = {{ minGames: Math.max(0, parseInt(document.getElementById('hsMinGames').value || '0', 10) || 0), allCards: document.getElementById('hsScope').value === 'all' }};
+  var body = {{ minGames: Math.max(0, parseInt(document.getElementById('hsMinGames').value || '0', 10) || 0), scope: document.getElementById('hsScope').value, keepFirst: document.getElementById('hsKeepFirst').value }};
   fetch('/disenchant/settings', {{ method: 'POST', headers: {{ 'Content-Type': 'application/json', 'X-HsMod-Disenchant': 'confirm' }}, body: JSON.stringify(body) }})
     .then(r => r.text()).then(t => {{ if (t.trim() !== 'ok') alert(t); location.reload(); }})
     .catch(e => alert('保存失败：' + e));
@@ -496,72 +501,131 @@ function hsSaveSettings() {{
                     throw new Exception($"找不到 {Utils.UsedCards.FilePath}，请先运行 tools/used_cards.py。");
                 }
                 int minGames = settings.minGames;
-                var candidates = Utils.UsedCards.GetCandidates(file, minGames, settings.allCards)
-                    .OrderByDescending(x => x.SellValue * x.Count).ThenBy(x => x.Name).ThenBy(x => x.Premium).ToList();
+                var candidates = Utils.UsedCards.GetCandidates(file, settings);
+                // 清单按版本算，页面上同一张卡的各个版本合成一行；提交时再拆回按版本的清单
+                var rows = candidates.GroupBy(x => x.CardId)
+                    .Select(g => new { Card = g.First(), Items = g.OrderBy(x => x.Premium).ToList(), Copies = g.Sum(x => x.Count), Dust = g.Sum(x => x.SellValue * x.Count) })
+                    .OrderByDescending(x => x.Dust).ThenBy(x => x.Card.Name).ToList();
+
+                // 扩展包筛选：只列清单里出现的扩展包，按扩展包编号（大致是发布顺序）排，默认全选。
+                // 不记在浏览器里，每次打开页面都是全选；去掉勾的扩展包整行隐藏，行里的勾选也一并取消
+                var sets = rows.GroupBy(x => x.Card.Set)
+                    .Select(g => new { Id = (int)g.Key, Name = GameStrings.GetCardSetName(g.Key), Rows = g.Count(), Copies = g.Sum(x => x.Copies), Dust = g.Sum(x => x.Dust) })
+                    .OrderBy(x => x.Id).ThenBy(x => x.Name).ToList();
+                if (sets.Count > 0)
+                {
+                    string setFilter = $@"<div id=""hsSetFilter"" style=""margin: 0.5em 0; line-height: 1.8;""><b>扩展包</b>（显示 <span id=""hsShown"">{rows.Count}</span>/{rows.Count} 种卡）
+<button onclick=""hsSetAll(true)"">全选</button> <button onclick=""hsSetAll(false)"">全不选</button><br />";
+                    foreach (var set in sets)
+                        setFilter += $@"<label style=""white-space: nowrap; margin-right: 1em;"" title=""{set.Copies} 张，{set.Dust} 尘""><input type=""checkbox"" class=""hsSet"" value=""{set.Id}"" checked autocomplete=""off"" onchange=""hsApplySets()"" />{System.Net.WebUtility.HtmlEncode(set.Name)}（{set.Rows}）</label> ";
+                    setFilter += "</div><hr />";
+                    body = body.Insert(setFilterAt, setFilter);
+                }
 
                 int totalCopies = candidates.Sum(x => x.Count);
                 int totalDust = candidates.Sum(x => x.SellValue * x.Count);
                 int usedCount = file.cards.Values.Count(x => Utils.UsedCards.IsUsed(x, minGames));
-                string lastRun = file.runs.Count > 0 && file.runs.Last().TryGetValue("date", out object date) ? date?.ToString() : "?";
-                body += $"<li>有用卡名单：{usedCount} 个卡牌版本（最少对局数 {minGames}，名单更新于 {lastRun}，共 {file.runs.Count} 次）</li>";
-                body += settings.allCards
-                    ? $"<li>没用的卡：{candidates.Count} 行（普通版、金卡分开），共 {totalCopies} 张</li>"
-                    : $"<li>没用、且同时有普通版和金卡的卡：{candidates.Count} 种，金卡 {totalCopies} 张（普通版保留）</li>";
+                string lastRun = file.runs?.LastOrDefault()?.date ?? "?";
+                body += $"<li>常用卡名单：{usedCount} 个卡牌版本（最少对局数 {minGames}，名单更新于 {lastRun}，共 {file.runs?.Count ?? 0} 次）</li>";
+                if (extraScope)
+                    body += $"<li>多余张数：{rows.Count} 种卡，共 {totalCopies} 张</li>";
+                else
+                    body += $"<li>用得很少：{rows.Count} 种卡，共 {totalCopies} 张（各版本全部分解）</li>";
                 body += $"<li>全部分解可得奥术之尘：{totalDust}</li>";
-                if (minGames > 0)
-                    body += $"<li>“出现过的卡组”只列出出现过但不到 {minGames} 局的卡：取对局数最多的那个模式和赛季里，用到这张卡最多的卡组类型。</li>";
+                body += "<li>“出现过的卡组”：取对局数最多的那个模式和赛季里，用到这张卡最多的卡组类型。</li>";
                 body += "<br />";
 
                 // 分解：勾选、确认，再由游戏主线程逐行执行；刷新页面查看进度
                 string blocked = Utils.Disenchanter.BlockedReason;
                 bool running = Utils.Disenchanter.IsRunning;
-                bool canSelect = !running && blocked == null && candidates.Count > 0;
+                bool canSelect = !running && blocked == null && rows.Count > 0;
                 if (running)
                     body += $"<p><b>正在分解，剩余 {Utils.Disenchanter.Remaining} 行。刷新页面查看进度。</b></p>";
                 else if (blocked != null)
                     body += $"<p><b>{System.Net.WebUtility.HtmlEncode(blocked)}</b></p>";
                 else if (canSelect)
                 {
-                    // 提交的是页面上勾选的那几行（卡牌 ID + 版本 + 张数），服务器只分解其中仍在清单里、且张数没变的行
-                    var jsonSettings = new Newtonsoft.Json.JsonSerializerSettings { StringEscapeHandling = Newtonsoft.Json.StringEscapeHandling.EscapeHtml };
-                    string cardsJson = Newtonsoft.Json.JsonConvert.SerializeObject(candidates.Select(x => new
+                    // 提交的是页面上勾选的那几张卡拆开后的各个版本（卡牌 ID + 版本 + 张数），服务器只分解其中仍在清单里、且张数没变的版本
+                    // 游戏自带的 Newtonsoft.Json 是裁剪版，没有 StringEscapeHandling，自己把 HTML 字符转义成 \uXXXX，
+                    // 这样卡名里出现 </script> 之类也不会跳出脚本。这些字符只会出现在 JSON 字符串里，转义后值不变。
+                    string cardsJson = Newtonsoft.Json.JsonConvert.SerializeObject(rows.Select(x => new
                     {
-                        id = x.CardId,
-                        premium = x.Premium.ToString(),
-                        count = x.Count,
-                        name = x.Name + (x.Premium == TAG_PREMIUM.GOLDEN ? "（金）" : ""),
-                        dust = x.SellValue * x.Count
-                    }), jsonSettings);
-                    string keep = settings.allCards ? "" : "普通版保留，";
-                    body += $@"<p><span id=""hsSummary"">已选 0 行</span>
+                        name = x.Card.Name,
+                        parts = string.Join("、", x.Items.Select(i => $"{Utils.UsedCards.PremiumName(i.Premium)} ×{i.Count}")),
+                        kept = x.Card.Keep > 0 ? x.Card.KeptText : "",
+                        count = x.Copies,
+                        dust = x.Dust,
+                        items = x.Items.Select(i => new { id = i.CardId, premium = i.Premium.ToString(), count = i.Count })
+                    })).Replace("<", "\\u003c").Replace(">", "\\u003e").Replace("&", "\\u0026").Replace("'", "\\u0027");
+                    // 确认窗口：列出要分解的每一张卡（版本、张数、保留、尘），点“确定分解”才提交
+                    body += $@"<p><span id=""hsSummary"">已选 0 种卡</span>
 <button id=""hsGo"" onclick=""hsDisenchant()"" disabled>分解所选</button></p>
+<style>
+#hsConfirm {{ position: fixed; inset: 0; background: rgba(0, 0, 0, 0.5); display: none; align-items: center; justify-content: center; z-index: 1000; }}
+#hsConfirm .hsBox {{ background: Canvas; color: CanvasText; padding: 1em 1.5em; border-radius: 8px; max-width: min(48em, 92vw); max-height: 85vh; display: flex; flex-direction: column; }}
+#hsConfirm .hsList {{ overflow: auto; margin: 0.5em 0; }}
+#hsConfirm table {{ border-collapse: collapse; }}
+#hsConfirm td, #hsConfirm th {{ padding: 0.2em 0.8em; text-align: left; white-space: nowrap; border-bottom: 1px solid rgba(128, 128, 128, 0.3); }}
+#hsConfirm .hsButtons {{ text-align: right; }}
+</style>
+<div id=""hsConfirm""><div class=""hsBox"">
+<b id=""hsConfirmTitle""></b>
+<div class=""hsList""><table><thead><tr><th>卡牌名称</th><th>分解</th>{(extraScope ? "<th>保留</th>" : "")}<th>尘</th></tr></thead><tbody id=""hsConfirmRows""></tbody></table></div>
+<p>分解不能撤销。</p>
+<div class=""hsButtons""><button onclick=""hsCloseConfirm()"">取消</button> <button id=""hsConfirmGo"" onclick=""hsSubmit()"" style=""font-weight: bold;"">确定分解</button></div>
+</div></div>
 <script>
 var hsCards = {cardsJson};
 function hsSelected() {{
-  return Array.from(document.querySelectorAll('.hsPick:checked')).map(x => hsCards[+x.value]);
+  return Array.from(document.querySelectorAll('tr.hsRow:not(.hsHidden) .hsPick:checked')).map(x => hsCards[+x.value]);
 }}
 function hsUpdate() {{
   var sel = hsSelected();
   var copies = sel.reduce((a, c) => a + c.count, 0), dust = sel.reduce((a, c) => a + c.dust, 0);
-  document.getElementById('hsSummary').textContent = '已选 ' + sel.length + ' 行、' + copies + ' 张、' + dust + ' 尘';
+  document.getElementById('hsSummary').textContent = '已选 ' + sel.length + ' 种卡、' + copies + ' 张、' + dust + ' 尘';
   document.getElementById('hsGo').disabled = sel.length === 0;
   var all = document.getElementById('hsAll');
-  if (all) all.checked = sel.length === hsCards.length;
+  var visible = document.querySelectorAll('tr.hsRow:not(.hsHidden) .hsPick').length;
+  if (all) all.checked = visible > 0 && sel.length === visible;
 }}
 function hsToggleAll(on) {{
-  document.querySelectorAll('.hsPick').forEach(x => x.checked = on);
+  document.querySelectorAll('tr.hsRow:not(.hsHidden) .hsPick').forEach(x => x.checked = on);
   hsUpdate();
 }}
+var hsPending = null;
 function hsDisenchant() {{
   var sel = hsSelected();
   if (sel.length === 0) return;
   var copies = sel.reduce((a, c) => a + c.count, 0), dust = sel.reduce((a, c) => a + c.dust, 0);
-  var names = sel.slice(0, 20).map(c => c.name + ' ×' + c.count).join('\n') + (sel.length > 20 ? '\n……等 ' + sel.length + ' 行' : '');
-  if (!confirm('确定分解以下 ' + sel.length + ' 行、共 ' + copies + ' 张（' + dust + ' 尘）吗？{keep}分解不能撤销。\n\n' + names)) return;
-  fetch('/disenchant', {{ method: 'POST', headers: {{ 'Content-Type': 'application/json', 'X-HsMod-Disenchant': 'confirm' }}, body: JSON.stringify(sel.map(c => ({{ id: c.id, premium: c.premium, count: c.count }}))) }})
+  document.getElementById('hsConfirmTitle').textContent = '确定分解以下 ' + sel.length + ' 种卡、共 ' + copies + ' 张（' + dust + ' 尘）吗？';
+  var tbody = document.getElementById('hsConfirmRows');
+  tbody.innerHTML = '';
+  sel.forEach(function (c) {{
+    var tr = document.createElement('tr');
+    [c.name, c.parts].concat({(extraScope ? "[c.kept]" : "[]")}).concat([c.dust]).forEach(function (v) {{
+      var td = document.createElement('td');
+      td.textContent = v;
+      tr.appendChild(td);
+    }});
+    tbody.appendChild(tr);
+  }});
+  hsPending = sel;
+  document.getElementById('hsConfirm').style.display = 'flex';
+  document.getElementById('hsConfirmGo').focus();
+}}
+function hsCloseConfirm() {{
+  hsPending = null;
+  document.getElementById('hsConfirm').style.display = 'none';
+}}
+function hsSubmit() {{
+  var sel = hsPending;
+  if (!sel) return;
+  hsCloseConfirm();
+  fetch('/disenchant', {{ method: 'POST', headers: {{ 'Content-Type': 'application/json', 'X-HsMod-Disenchant': 'confirm' }}, body: JSON.stringify([].concat.apply([], sel.map(c => c.items))) }})
     .then(r => r.text()).then(t => {{ alert(t); location.reload(); }})
     .catch(e => alert('提交失败：' + e));
 }}
+document.addEventListener('keydown', function (e) {{ if (e.key === 'Escape' && hsPending) hsCloseConfirm(); }});
 // 浏览器刷新后可能按位置恢复勾选，而行已经变了：载入时一律清空
 window.addEventListener('DOMContentLoaded', () => hsToggleAll(false));
 </script>";
@@ -578,41 +642,76 @@ window.addEventListener('DOMContentLoaded', () => hsToggleAll(false));
                 string selectHeader = canSelect ? @"<th><input type=""checkbox"" id=""hsAll"" autocomplete=""off"" onclick=""hsToggleAll(this.checked)"" title=""全选"" /></th>" : "";
                 // 出现过（对局数 > 0）的行标浅黄色；隔行底色、鼠标悬停整行高亮，方便横向对照
                 string temp = @"<style>
-table.hsTable tr.hsRow:nth-child(even) { background: rgba(128, 128, 128, 0.07); }
+table.hsTable tr.hsRow.hsAlt { background: rgba(128, 128, 128, 0.07); }
+table.hsTable tr.hsRow.hsHidden { display: none; }
 table.hsTable tr.hsRow.hsSeen { background: rgba(255, 200, 0, 0.22); }
 table.hsTable tr.hsRow:hover { background: rgba(80, 160, 255, 0.25); }
 table.hsTable th[draggable=true] { cursor: move; }
 table.hsTable th.hsDragOver { outline: 2px dashed rgba(80, 160, 255, 0.9); }
 </style>";
-                temp += $@"<table class=""hsTable"" border=0 style=""text-align: center;""><tr>{selectHeader}<th>卡牌名称</th><th>版本</th><th>类型</th><th>费用</th><th>身材</th><th style=""min-width: 16em;"">描述</th><th class=""hsSort"" data-key=""rarity"" data-label=""稀有度"" onclick=""hsSortBy('rarity')"" style=""cursor: pointer;"">稀有度 ⇅</th><th class=""hsSort"" data-key=""set"" data-label=""扩展包"" onclick=""hsSortBy('set')"" style=""cursor: pointer;"">扩展包 ⇅</th><th>拥有（普通/金卡）</th><th>分解</th><th>可得尘</th><th class=""hsSort"" data-key=""games"" data-label=""最高对局数"" onclick=""hsSortBy('games')"" style=""cursor: pointer;"">最高对局数 ⇅</th><th>出现过的卡组</th></tr>";
-                for (int i = 0; i < candidates.Count; i++)
+                temp += $@"<table class=""hsTable"" border=0 style=""text-align: center;""><tr>{selectHeader}<th>卡牌名称</th><th>类型</th><th>费用</th><th>身材</th><th style=""min-width: 16em;"">描述</th><th class=""hsSort"" data-key=""rarity"" data-label=""稀有度"" onclick=""hsSortBy('rarity')"" style=""cursor: pointer;"">稀有度 ⇅</th><th class=""hsSort"" data-key=""set"" data-label=""扩展包"" onclick=""hsSortBy('set')"" style=""cursor: pointer;"">扩展包 ⇅</th><th>拥有</th><th>保留</th><th>分解</th><th class=""hsSort"" data-key=""dust"" data-label=""可得尘"" onclick=""hsSortBy('dust')"" style=""cursor: pointer;"">可得尘 ⇅</th><th class=""hsSort"" data-key=""games"" data-label=""最高对局数"" onclick=""hsSortBy('games')"" style=""cursor: pointer;"">最高对局数 ⇅</th><th>出现过的卡组</th></tr>";
+                // HSReplay 的页面语言跟着 HsMod 的语言：简体 zh-hans，繁体 zh-hant，其他用默认（英文）
+                string hsReplayLang = pluginLanague.Value == Locale.zhCN ? "zh-hans/" : pluginLanague.Value == Locale.zhTW ? "zh-hant/" : "";
+                for (int i = 0; i < rows.Count; i++)
                 {
-                    var card = candidates[i];
+                    var card = rows[i].Card;
                     // data-* 用于点表头排序：稀有度按 普通<稀有<史诗<传说，扩展包按游戏里的扩展包编号（大致是发布顺序）
-                    temp += $@"<tr class=""hsRow{(card.MaxGames > 0 ? " hsSeen" : "")}"" data-rarity=""{(int)card.Rarity}"" data-set=""{(int)card.Set}"" data-setname=""{System.Net.WebUtility.HtmlEncode(GameStrings.GetCardSetName(card.Set))}"" data-games=""{card.MaxGames}"" data-order=""{i}"">";
+                    temp += $@"<tr class=""hsRow{(card.MaxGames > 0 ? " hsSeen" : "")}"" data-rarity=""{(int)card.Rarity}"" data-set=""{(int)card.Set}"" data-setname=""{System.Net.WebUtility.HtmlEncode(GameStrings.GetCardSetName(card.Set))}"" data-games=""{card.MaxGames}"" data-dust=""{rows[i].Dust}"" data-order=""{i}"">";
                     if (canSelect) temp += $@"<td><input type=""checkbox"" class=""hsPick"" autocomplete=""off"" value=""{i}"" onchange=""hsUpdate()"" /></td>";
-                    temp += $"<td>{System.Net.WebUtility.HtmlEncode(card.Name)}</td>";
-                    temp += $"<td>{(card.Premium == TAG_PREMIUM.GOLDEN ? "金卡" : "普通")}</td>";
+                    // 卡名链接到 HSReplay 的卡牌页，那里列出用到这张卡的卡组
+                    temp += $@"<td><a href=""https://hsreplay.net/{hsReplayLang}cards/{card.DbfId}/#tab=recommended-decks"" target=""_blank"" rel=""noopener noreferrer"" title=""在 HSReplay 查看用到这张卡的卡组"">{System.Net.WebUtility.HtmlEncode(card.Name)}</a></td>";
                     temp += $"<td>{CardTypeName(card.CardType)}</td>";
                     temp += $"<td>{card.Cost}</td>";
                     temp += $"<td>{card.Stats}</td>";
                     temp += $@"<td style=""text-align: left; white-space: normal;"">{CardTextHtml(card.Text)}</td>";
                     temp += $"<td>{RarityName(card.Rarity)}</td>";
                     temp += $"<td>{System.Net.WebUtility.HtmlEncode(GameStrings.GetCardSetName(card.Set))}</td>";
-                    temp += $"<td>{card.NormalCount}/{card.GoldenCount}</td>";
-                    temp += $"<td>{card.Count}</td>";
-                    temp += $"<td>{card.SellValue * card.Count}</td>";
+                    var ownedParts = new List<string>();
+                    if (card.NormalCount > 0) ownedParts.Add($"普通 {card.NormalCount}");
+                    if (card.GoldenCount > 0) ownedParts.Add($"金卡 {card.GoldenCount}");
+                    if (card.SignatureCount > 0) ownedParts.Add($"异画 {card.SignatureCount}");
+                    if (card.DiamondCount > 0) ownedParts.Add($"钻石 {card.DiamondCount}");
+                    temp += $@"<td style=""white-space: nowrap;"">{string.Join("<br />", ownedParts)}</td>";
+                    temp += $@"<td style=""white-space: nowrap;"">{(card.Keep > 0 ? card.KeptText.Replace("、", "<br />") : "")}</td>";
+                    temp += $@"<td style=""white-space: nowrap;"">{string.Join("<br />", rows[i].Items.Select(x => $"{Utils.UsedCards.PremiumName(x.Premium)} {x.Count}"))}</td>";
+                    temp += $"<td>{rows[i].Dust}</td>";
                     temp += $"<td>{(card.MaxGames > 0 ? $"{card.MaxGames}（{System.Net.WebUtility.HtmlEncode(card.GamesKey)}）" : "0")}</td>";
-                    // 只给“出现过但不到最少对局数”的卡列卡组
-                    string decks = minGames > 0 && card.MaxGames > 0 && card.Decks.Count > 0
+                        string decks = card.MaxGames > 0 && card.Decks != null && card.Decks.Count > 0
                         ? string.Join("<br />", card.Decks.Select(d => $"{System.Net.WebUtility.HtmlEncode(d.Key)}（{d.Value}）"))
                         : "";
                     temp += $@"<td style=""text-align: left; white-space: nowrap;"">{decks}</td>";
                     temp += "</tr>";
                 }
                 temp += "</table>";
-                // 点“稀有度”“扩展包”“最高对局数”表头排序，再点一次反过来；勾选框跟着行走，value 还是原来的序号
+                // 点“稀有度”“扩展包”“可得尘”“最高对局数”表头排序，再点一次反过来；勾选框跟着行走，value 还是原来的序号
                 temp += @"<script>
+// 隔行底色按显示出来的行算，筛掉的行不占位置；排序、筛选后都要重新算
+function hsStripe() {
+  var n = 0;
+  document.querySelectorAll('tr.hsRow').forEach(function (row) {
+    row.classList.toggle('hsAlt', !row.classList.contains('hsHidden') && n++ % 2 === 1);
+  });
+}
+function hsApplySets() {
+  var on = {};
+  document.querySelectorAll('.hsSet').forEach(function (x) { if (x.checked) on[x.value] = true; });
+  var shown = 0;
+  document.querySelectorAll('tr.hsRow').forEach(function (row) {
+    var show = !!on[row.dataset.set];
+    row.classList.toggle('hsHidden', !show);
+    if (show) shown++;
+    else { var pick = row.querySelector('.hsPick'); if (pick) pick.checked = false; }
+  });
+  var label = document.getElementById('hsShown');
+  if (label) label.textContent = shown;
+  hsStripe();
+  if (typeof hsUpdate === 'function') hsUpdate();
+}
+function hsSetAll(on) {
+  document.querySelectorAll('.hsSet').forEach(function (x) { x.checked = on; });
+  hsApplySets();
+}
+hsStripe();
 var hsSortState = { key: null, desc: false };
 function hsSortBy(key) {
   hsSortState.desc = hsSortState.key === key ? !hsSortState.desc : false;
@@ -627,6 +726,7 @@ function hsSortBy(key) {
     return r !== 0 ? r : (+a.dataset.order) - (+b.dataset.order);
   });
   rows.forEach(function (row) { parent.appendChild(row); });
+  hsStripe();
   document.querySelectorAll('th.hsSort').forEach(function (th) {
     th.textContent = th.dataset.label + (th.dataset.key === key ? (hsSortState.desc ? ' ▼' : ' ▲') : ' ⇅');
   });

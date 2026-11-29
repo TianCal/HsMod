@@ -23,23 +23,36 @@ namespace HsMod
                 public string lastSeen;
             }
 
+            // 只读需要的字段。不能用 Dictionary<string, object>：嵌套的 formats 对象会被反序列化成 JObject，
+            // 而游戏自带的裁剪版 Newtonsoft.Json 里 JObject 加载不了（VTable setup failed）。没声明的字段直接跳过
+            public class UsedCardsRun
+            {
+                public string date;
+            }
+
             public class UsedCardsFile
             {
-                public List<Dictionary<string, object>> runs = new List<Dictionary<string, object>>();
+                public List<UsedCardsRun> runs = new List<UsedCardsRun>();
                 public Dictionary<string, UsedCardEntry> cards = new Dictionary<string, UsedCardEntry>();
             }
 
-            // 页面上的一行：某张卡的某个版本（普通或金卡）
+            // 页面上的一行：某张卡的某个版本（普通、金卡、异画或钻石）
             public struct Candidate
             {
                 public string CardId;
+                public int DbfId;
                 public string Name;
                 public TAG_PREMIUM Premium;
-                public int Count;          // 这个版本拥有的张数，也就是要分解的张数
+                public int Owned;          // 这个版本拥有的张数
+                public int Count;          // 这个版本要分解的张数
                 public int NormalCount;
                 public int GoldenCount;
+                public int SignatureCount;
+                public int DiamondCount;
                 public int SellValue;      // 单张分解价
-                public bool KeepNormal;    // “金卡”范围：分解前要求普通版仍在
+                public bool Used;          // 达到最少对局数
+                public int Keep;           // 这张卡（各版本合计）保留几张
+                public string KeptText;    // 保留的是哪几张，如“金卡 2”
                 public TAG_RARITY Rarity;
                 public TAG_CARD_SET Set;
                 public TAG_CARDTYPE CardType;
@@ -135,51 +148,127 @@ namespace HsMod
             // 列出没用的卡里可以分解的行：
             //   “金卡”范围：同时有普通版和金卡的卡，只列金卡（普通版保留）
             //   “全部”范围：拥有的普通版和金卡各占一行，只要有一张就列出
-            public static List<Candidate> GetCandidates(UsedCardsFile file, int minGames, bool allCards)
+            public static readonly TAG_PREMIUM[] Premiums = { TAG_PREMIUM.NORMAL, TAG_PREMIUM.GOLDEN, TAG_PREMIUM.SIGNATURE, TAG_PREMIUM.DIAMOND };
+
+            public static string PremiumName(TAG_PREMIUM premium)
+            {
+                switch (premium)
+                {
+                    case TAG_PREMIUM.GOLDEN: return "金卡";
+                    case TAG_PREMIUM.SIGNATURE: return "异画";
+                    case TAG_PREMIUM.DIAMOND: return "钻石";
+                    default: return "普通";
+                }
+            }
+
+            // 先保留选中的版本，其余按 钻石 > 异画 > 金卡 > 普通
+            private static List<TAG_PREMIUM> KeepOrder(TAG_PREMIUM keepFirst)
+            {
+                var order = new List<TAG_PREMIUM> { keepFirst };
+                foreach (var premium in new[] { TAG_PREMIUM.DIAMOND, TAG_PREMIUM.SIGNATURE, TAG_PREMIUM.GOLDEN, TAG_PREMIUM.NORMAL })
+                    if (premium != keepFirst) order.Add(premium);
+                return order;
+            }
+
+            // 两种范围：
+            //   多余张数：每张卡（各版本合计）按卡组上限保留（传说 1 张，其他 2 张），其余可分解；
+            //            保留时先算分解不了的版本，再按“优先保留”的顺序
+            //   用得很少：不到最少对局数的卡，每个版本全部分解
+            // onlyCardId 不为空时只算这一张卡（分解前按当前收藏重新核对用）
+            public static List<Candidate> GetCandidates(UsedCardsFile file, DisenchantSettings.Values settings, string onlyCardId = null)
             {
                 var result = new List<Candidate>();
+                bool extra = settings.scope != DisenchantSettings.ScopeAll;
+                TAG_PREMIUM keepFirst;
+                if (!Enum.TryParse(settings.keepFirst, out keepFirst) || !Premiums.Contains(keepFirst)) keepFirst = TAG_PREMIUM.GOLDEN;
+                var keepOrder = KeepOrder(keepFirst);
                 CollectionManager collectionManager = CollectionManager.Get();
+
+                // 收藏里每个版本是一条记录，按卡牌 ID 合并
+                var cards = new Dictionary<string, Dictionary<TAG_PREMIUM, CollectibleCard>>();
                 foreach (var record in collectionManager.GetOwnedCards())
                 {
-                    if (record == null || record.OwnedCount <= 0) continue;
-                    if (record.PremiumType != TAG_PREMIUM.NORMAL && record.PremiumType != TAG_PREMIUM.GOLDEN) continue;
-                    if (!allCards && record.PremiumType != TAG_PREMIUM.GOLDEN) continue;
-                    if (!record.IsCraftable || record.IsHeroSkin || record.IsMercenaryAbility) continue;
+                    if (record == null || record.OwnedCount <= 0 || !Premiums.Contains(record.PremiumType)) continue;
+                    if (onlyCardId != null && record.CardId != onlyCardId) continue;
+                    if (!cards.TryGetValue(record.CardId, out var versions))
+                        cards[record.CardId] = versions = new Dictionary<TAG_PREMIUM, CollectibleCard>();
+                    versions[record.PremiumType] = record;
+                }
+
+                foreach (var card in cards)
+                {
+                    string cardId = card.Key;
+                    CollectibleCard first = card.Value.Values.First();
+                    if (first.IsHeroSkin || first.IsMercenaryAbility) continue;
                     // 游戏自己把经典模式（VAN_）的卡视为不可分解
-                    if (GameUtils.IsClassicCard(record.CardId)) continue;
-                    file.cards.TryGetValue(GameUtils.TranslateCardIdToDbId(record.CardId).ToString(), out UsedCardEntry entry);
-                    if (IsUsed(entry, minGames)) continue;
-                    int normalCount = collectionManager.GetNumCopiesInCollection(record.CardId, TAG_PREMIUM.NORMAL);
-                    int goldenCount = collectionManager.GetNumCopiesInCollection(record.CardId, TAG_PREMIUM.GOLDEN);
-                    if (!allCards && normalCount <= 0) continue;
-                    // 不要在网页线程里调用 CraftingManager.Get()：对象不存在时会在当前线程创建、加载资源，导致游戏崩溃
-                    int sellValue = CraftingManager.GetCardValue(record.CardId, record.PremiumType)?.GetSellValue() ?? 0;
-                    if (sellValue <= 0) continue;
-                    EntityDef def = record.GetEntityDef();
-                    int maxGames = GetMaxGames(entry, out string gamesKey);
-                    var decks = new List<KeyValuePair<string, int>>();
-                    if (gamesKey != null && entry.decks != null && entry.decks.TryGetValue(gamesKey, out var seasonDecks) && seasonDecks != null)
-                        decks = seasonDecks.OrderByDescending(x => x.Value).ToList();
-                    result.Add(new Candidate
+                    if (GameUtils.IsClassicCard(cardId)) continue;
+                    int dbfId = GameUtils.TranslateCardIdToDbId(cardId);
+                    file.cards.TryGetValue(dbfId.ToString(), out UsedCardEntry entry);
+                    bool used = IsUsed(entry, settings.minGames);
+                    if (!extra && used) continue;
+
+                    var owned = new Dictionary<TAG_PREMIUM, int>();
+                    var sell = new Dictionary<TAG_PREMIUM, int>();
+                    foreach (var premium in Premiums)
                     {
-                        CardId = record.CardId,
-                        Name = record.Name,
-                        Premium = record.PremiumType,
-                        Count = record.OwnedCount,
-                        NormalCount = normalCount,
-                        GoldenCount = goldenCount,
-                        SellValue = sellValue,
-                        KeepNormal = !allCards,
-                        Rarity = record.Rarity,
-                        Set = record.Set,
-                        CardType = def?.GetCardType() ?? TAG_CARDTYPE.INVALID,
-                        Cost = def?.GetCost() ?? 0,
-                        Stats = GetStats(def),
-                        Text = GetText(def),
-                        MaxGames = maxGames,
-                        GamesKey = gamesKey,
-                        Decks = decks
-                    });
+                        owned[premium] = collectionManager.GetNumCopiesInCollection(cardId, premium);
+                        // 不要在网页线程里调用 CraftingManager.Get()：对象不存在时会在当前线程创建、加载资源，导致游戏崩溃
+                        sell[premium] = card.Value.TryGetValue(premium, out var record) && record.IsCraftable
+                            ? CraftingManager.GetCardValue(cardId, premium)?.GetSellValue() ?? 0 : 0;
+                    }
+
+                    int keep = !extra ? 0 : first.Rarity == TAG_RARITY.LEGENDARY ? 1 : 2;
+                    var kept = Premiums.ToDictionary(x => x, x => 0);
+                    int left = keep;
+                    foreach (var premium in Premiums.Where(x => sell[x] <= 0).Concat(keepOrder.Where(x => sell[x] > 0)))
+                    {
+                        int n = Math.Min(owned[premium], left);
+                        kept[premium] += n;
+                        left -= n;
+                    }
+                    string keptText = string.Join("、", Premiums.Where(x => kept[x] > 0).Select(x => $"{PremiumName(x)} {kept[x]}"));
+
+                    EntityDef def = null;
+                    int maxGames = GetMaxGames(entry, out string gamesKey);
+                    List<KeyValuePair<string, int>> decks = null;
+                    foreach (var premium in Premiums)
+                    {
+                        int count = owned[premium] - kept[premium];
+                        if (count <= 0 || sell[premium] <= 0) continue;
+                        if (def == null)
+                        {
+                            def = first.GetEntityDef();
+                            decks = new List<KeyValuePair<string, int>>();
+                            if (gamesKey != null && entry.decks != null && entry.decks.TryGetValue(gamesKey, out var seasonDecks) && seasonDecks != null)
+                                decks = seasonDecks.OrderByDescending(x => x.Value).ToList();
+                        }
+                        result.Add(new Candidate
+                        {
+                            CardId = cardId,
+                            DbfId = dbfId,
+                            Name = first.Name,
+                            Premium = premium,
+                            Owned = owned[premium],
+                            Count = count,
+                            NormalCount = owned[TAG_PREMIUM.NORMAL],
+                            GoldenCount = owned[TAG_PREMIUM.GOLDEN],
+                            SignatureCount = owned[TAG_PREMIUM.SIGNATURE],
+                            DiamondCount = owned[TAG_PREMIUM.DIAMOND],
+                            SellValue = sell[premium],
+                            Used = used,
+                            Keep = keep,
+                            KeptText = keptText,
+                            Rarity = first.Rarity,
+                            Set = first.Set,
+                            CardType = def?.GetCardType() ?? TAG_CARDTYPE.INVALID,
+                            Cost = def?.GetCost() ?? 0,
+                            Stats = GetStats(def),
+                            Text = GetText(def),
+                            MaxGames = maxGames,
+                            GamesKey = gamesKey,
+                            Decks = decks
+                        });
+                    }
                 }
                 return result;
             }
@@ -190,16 +279,29 @@ namespace HsMod
         {
             public const string FileName = "HsDisenchant.json";
 
+            public const string ScopeExtra = "extra";   // 多余张数
+            public const string ScopeAll = "all";       // 用得很少
+
             public class Values
             {
                 public int minGames = 0;
-                public bool allCards = false;   // false：只看金卡（保留普通版）；true：所有没用的卡
+                public string scope = null;          // ScopeExtra 或 ScopeAll
+                public string keepFirst = "GOLDEN";  // 多余张数优先保留的版本：NORMAL、GOLDEN、SIGNATURE、DIAMOND
+                public bool allCards = false;        // 旧版设置（true：所有没用的卡，即现在的“用得很少”；false：金卡），只在没有 scope 时用来换算
             }
 
             private static readonly object settingsLock = new object();
             private static Values cached = null;
 
             public static string FilePath => Path.Combine(BepInEx.Paths.ConfigPath, FileName);
+
+            private static Values Normalize(Values values)
+            {
+                values = values ?? new Values();
+                string scope = values.scope == ScopeExtra || values.scope == ScopeAll ? values.scope : (values.allCards ? ScopeAll : ScopeExtra);
+                string keepFirst = Enum.TryParse(values.keepFirst, out TAG_PREMIUM premium) && UsedCards.Premiums.Contains(premium) ? premium.ToString() : "GOLDEN";
+                return new Values { minGames = Math.Max(0, values.minGames), scope = scope, keepFirst = keepFirst, allCards = scope == ScopeAll };
+            }
 
             public static Values Get()
             {
@@ -215,9 +317,9 @@ namespace HsMod
                         {
                             MyLogger(BepInEx.Logging.LogLevel.Warning, $"DisenchantSettings: {ex.Message}");
                         }
-                        cached = cached ?? new Values();
+                        cached = Normalize(cached);
                     }
-                    return new Values { minGames = cached.minGames, allCards = cached.allCards };
+                    return Normalize(cached);
                 }
             }
 
@@ -225,8 +327,8 @@ namespace HsMod
             {
                 lock (settingsLock)
                 {
-                    var clean = new Values { minGames = Math.Max(0, values.minGames), allCards = values.allCards };
-                    File.WriteAllText(FilePath, JsonConvert.SerializeObject(clean, Formatting.Indented));
+                    var clean = Normalize(values);
+                    File.WriteAllText(FilePath, JsonConvert.SerializeObject(clean));
                     cached = clean;
                 }
             }
@@ -242,8 +344,8 @@ namespace HsMod
             public class RequestedCard
             {
                 public string id;
-                public string premium;   // "NORMAL" 或 "GOLDEN"
-                public int count;
+                public string premium;   // "NORMAL"、"GOLDEN"、"SIGNATURE" 或 "DIAMOND"
+                public int count;        // 要分解的张数
             }
 
             private static readonly object stateLock = new object();
@@ -256,8 +358,10 @@ namespace HsMod
             private static TAG_PREMIUM timedOutPremium = TAG_PREMIUM.NORMAL;
             private static float waitStart = 0f;
             private static float nextSendTime = 0f;
-            private static string lastSoldCardId = null;   // 同一张卡的普通版和金卡是两行：等收藏数量更新后再发第二行
+            private static string lastSoldCardId = null;   // 同一张卡的不同版本是不同的行：等收藏数量更新后再发下一行
             private static TAG_PREMIUM lastSoldPremium = TAG_PREMIUM.NORMAL;
+            private static int lastSoldRemaining = 0;      // 卖完后这个版本应该剩下的张数
+            private static int waitingRemaining = 0;
             private static float lastSoldTime = 0f;
             private const float CollectionSyncSeconds = 10f;
             private static bool handlerRegistered = false;
@@ -345,7 +449,7 @@ namespace HsMod
                         // 刚卖掉这张卡的另一个版本：收藏里的数量要等服务器另发通知才更新，
                         // 否则这一行会带着旧数量发出去被服务器拒绝。最多等 CollectionSyncSeconds 秒
                         if (next.CardId == lastSoldCardId && now - lastSoldTime < CollectionSyncSeconds
-                            && CollectionManager.Get().GetNumCopiesInCollection(lastSoldCardId, lastSoldPremium) > 0)
+                            && CollectionManager.Get().GetNumCopiesInCollection(lastSoldCardId, lastSoldPremium) != lastSoldRemaining)
                             return;
                         queue.RemoveAt(0);
                         SendNext(next, now);
@@ -387,7 +491,7 @@ namespace HsMod
                     return;
                 }
                 var settings = DisenchantSettings.Get();
-                var current = UsedCards.GetCandidates(file, settings.minGames, settings.allCards)
+                var current = UsedCards.GetCandidates(file, settings)
                     .GroupBy(x => $"{x.CardId}|{x.Premium}").ToDictionary(x => x.Key, x => x.First());
                 foreach (var card in requested)
                 {
@@ -404,17 +508,20 @@ namespace HsMod
 
             private static void SendNext(UsedCards.Candidate card, float now)
             {
-                // 发之前按当前收藏重新核对，数量或价格变了就跳过
+                // 发之前按当前收藏和设置把这张卡重新算一遍：拥有张数、要分解的张数都和确认时一样才发
                 CollectionManager collectionManager = CollectionManager.Get();
                 int normal = collectionManager.GetNumCopiesInCollection(card.CardId, TAG_PREMIUM.NORMAL);
                 int golden = collectionManager.GetNumCopiesInCollection(card.CardId, TAG_PREMIUM.GOLDEN);
                 int signature = collectionManager.GetNumCopiesInCollection(card.CardId, TAG_PREMIUM.SIGNATURE);
                 int diamond = collectionManager.GetNumCopiesInCollection(card.CardId, TAG_PREMIUM.DIAMOND);
-                int owned = card.Premium == TAG_PREMIUM.GOLDEN ? golden : normal;
+                var file = UsedCards.Load();
+                var fresh = file == null ? new List<UsedCards.Candidate>()
+                    : UsedCards.GetCandidates(file, DisenchantSettings.Get(), card.CardId).Where(x => x.Premium == card.Premium).ToList();
                 NetCache.CardValue value = CraftingManager.GetCardValue(card.CardId, card.Premium);
-                if (owned != card.Count || (card.KeepNormal && normal <= 0) || value == null || value.GetSellValue() <= 0)
+                if (fresh.Count != 1 || fresh[0].Owned != card.Owned || fresh[0].Count != card.Count || value == null || value.GetSellValue() <= 0)
                 {
-                    AddResult($"跳过 {card.Name}（{card.Premium}）：现有 {owned} 张（确认时 {card.Count}），普通 {normal}，分解价 {value?.GetSellValue()}。");
+                    string state = fresh.Count == 1 ? $"现有 {fresh[0].Owned} 张、可分解 {fresh[0].Count} 张" : "已不在清单里";
+                    AddResult($"跳过 {card.Name}（{UsedCards.PremiumName(card.Premium)}）：{state}（确认时 {card.Owned} 张、分解 {card.Count} 张），分解价 {value?.GetSellValue()}。");
                     return;
                 }
                 CraftingPendingTransaction transaction = new CraftingPendingTransaction
@@ -422,16 +529,19 @@ namespace HsMod
                     CardID = card.CardId,
                     Premium = card.Premium,
                     CardValueOverridden = value.IsOverrideActive(),
-                    NormalDisenchantCount = card.Premium == TAG_PREMIUM.NORMAL ? owned : 0,
-                    GoldenDisenchantCount = card.Premium == TAG_PREMIUM.GOLDEN ? owned : 0
+                    NormalDisenchantCount = card.Premium == TAG_PREMIUM.NORMAL ? card.Count : 0,
+                    GoldenDisenchantCount = card.Premium == TAG_PREMIUM.GOLDEN ? card.Count : 0,
+                    SignatureDisenchantCount = card.Premium == TAG_PREMIUM.SIGNATURE ? card.Count : 0,
+                    DiamondDisenchantCount = card.Premium == TAG_PREMIUM.DIAMOND ? card.Count : 0
                 };
-                int expectedDustDelta = -(owned * value.GetSellValue());
+                int expectedDustDelta = -(card.Count * value.GetSellValue());
                 Network.Get().CraftingTransaction(transaction, expectedDustDelta, normal, golden, signature, diamond);
                 waiting = true;
                 waitingCardId = card.CardId;
                 waitingPremium = card.Premium;
+                waitingRemaining = card.Owned - card.Count;
                 waitStart = now;
-                MyLogger(BepInEx.Logging.LogLevel.Warning, $"Disenchant: {card.CardId} {card.Name} {card.Premium} {owned} 张，预计 {-expectedDustDelta} 尘（分解前 普通 {normal}，金卡 {golden}）");
+                MyLogger(BepInEx.Logging.LogLevel.Warning, $"Disenchant: {card.CardId} {card.Name} {card.Premium} 分解 {card.Count}/{card.Owned} 张，预计 {-expectedDustDelta} 尘（分解前 普通 {normal}，金卡 {golden}，异画 {signature}，钻石 {diamond}）");
             }
 
             // 只认我们正在等的那张卡、那个版本的回复，其他（手动合成/分解、一键全额分解）一律忽略
@@ -463,6 +573,7 @@ namespace HsMod
                     {
                         lastSoldCardId = waitingCardId;
                         lastSoldPremium = waitingPremium;
+                        lastSoldRemaining = waitingRemaining;
                         lastSoldTime = UnityEngine.Time.realtimeSinceStartup;
                         AddResult($"成功：{waitingCardId}（{waitingPremium}）");
                     }
