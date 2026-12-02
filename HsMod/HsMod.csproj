@@ -410,6 +410,7 @@
     <Compile Include="Utils.cs" />
     <Compile Include="UtilsArgu.cs" />
     <Compile Include="WebApi.cs" />
+    <Compile Include="WebHeroSkins.cs" />
     <Compile Include="WebPage.cs" />
     <Compile Include="WebServer.cs" />
   </ItemGroup>
@@ -447,6 +448,7 @@
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="WebResources\config.html" />
+    <EmbeddedResource Include="WebResources\heroskins.html" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
   <PropertyGroup>

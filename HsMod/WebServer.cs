@@ -306,6 +306,46 @@ namespace HsMod
                     }
                 }
             }
+            else if (rawUrLower == "/heroskins/save" && request.HttpMethod == "POST")
+            {
+                string output;
+                if (!WebHeroSkins.IsTrustedSaveRequest(request))
+                {
+                    context.Response.StatusCode = 403;
+                    output = "forbidden";
+                }
+                else
+                {
+                    string requestBody;
+                    using (var reader = new StreamReader(request.InputStream))
+                        requestBody = await reader.ReadToEndAsync();
+                    context.Response.StatusCode = WebHeroSkins.SaveMixPicks(requestBody, out output) ? 200 : 400;
+                }
+                context.Response.ContentType = "application/json; charset=UTF-8";
+                using (var writer = new StreamWriter(context.Response.OutputStream))
+                {
+                    await writer.WriteLineAsync(output);
+                }
+            }
+            else if (rawUrLower.StartsWith("/api/heroskins") && request.HttpMethod == "GET")
+            {
+                context.Response.ContentType = "application/json; charset=UTF-8";
+                context.Response.Headers["Cache-Control"] = "no-store";
+                string output;
+                try
+                {
+                    output = WebHeroSkins.GetHeroSkinsJson();
+                }
+                catch (Exception ex)
+                {
+                    context.Response.StatusCode = 500;
+                    output = Newtonsoft.Json.JsonConvert.SerializeObject(new Dictionary<string, string> { ["error"] = ex.Message });
+                }
+                using (var writer = new StreamWriter(context.Response.OutputStream))
+                {
+                    await writer.WriteLineAsync(output);
+                }
+            }
             else if (rawUrLower.StartsWith("/api/config") && request.HttpMethod == "GET")
             {
                 // Return config metadata as JSON
@@ -413,6 +453,8 @@ namespace HsMod
                     return WebPage.PackPage();
                 case "/skins":
                     return WebPage.SkinsPage();
+                case "/heroskins":
+                    return new StringBuilder(FileManager.ReadEmbeddedFile("./WebResources/heroskins.html"));
                 case "/lettuce":
                     return WebPage.MercenariesLettucePage();
                 case "/mercenaries":

@@ -18,6 +18,7 @@ namespace HsMod
             btn += @"<a href=""/collection""><button class=""btn_li"">卡牌收藏</button><br /></a><br />";
             btn += @"<a href=""/disenchant""><button class=""btn_li"">卡牌分解</button><br /></a><br />";
             btn += @"<a href=""/skins""><button class=""btn_li"">皮肤信息</button><br /></a><br />";
+            btn += @"<a href=""/heroskins""><button class=""btn_li"">英雄皮肤轮换</button><br /></a><br />";
             btn += @"<a href=""/lettuce""><button class=""btn_li"">佣兵关卡</button><br /></a><br />";
             btn += @"<a href=""/mercenaries""><button class=""btn_li"">佣兵收藏</button><br /></a><br />";
             if (System.IO.File.Exists(CommandConfig.hsMatchLogPath)) btn += @"<a href=""/matchlog""><button class=""btn_li"">炉石对局</button><br /></a><br />";

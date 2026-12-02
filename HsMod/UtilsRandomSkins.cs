@@ -163,7 +163,7 @@ namespace HsMod
                 MixHeroSkins = result;
             }
 
-            private static int ResolveMixSkin(string entry)
+            public static int ResolveMixSkin(string entry)
             {
                 if (int.TryParse(entry, out int dbId)) return dbId;
                 dbId = GameUtils.TranslateCardIdToDbId(entry);
@@ -172,15 +172,77 @@ namespace HsMod
                 return dbId;
             }
 
-            // 可收藏的钻石/神话英雄皮肤 dbId，按职业分组（不含变身形态）。
-            // 来源：HearthstoneJSON CardDefs.xml build 255790，英雄卡带 HERO_FRAME_TYPE(3495) 为钻石，
-            // 带 CORNER_REPLACEMENT_TYPE(3564) 为神话。新皮肤上线后需要手动补充。
-            public static readonly Dictionary<TAG_CLASS, List<int>> PremiumHeroSkins = new Dictionary<TAG_CLASS, List<int>>
+            // 内置随机池：可收藏的钻石/神话英雄皮肤，按职业分组。
+            // 英雄卡带 HERO_FRAME_TYPE(3495) 为钻石，带 CORNER_REPLACEMENT_TYPE(3564) 为神话。
+            // 卡牌数据加载后按标签现算，新皮肤上线会自动加入；数据还没加载或算不出来时用下面这份备用表
+            // （HearthstoneJSON CardDefs.xml build 258741）。
+            public enum SkinTier { Other, Diamond, Mythic }
+
+            public static SkinTier GetTier(EntityDef def)
+            {
+                if (def == null) return SkinTier.Other;
+                if (def.HasTag(GAME_TAG.CORNER_REPLACEMENT_TYPE) && def.GetTag(GAME_TAG.CORNER_REPLACEMENT_TYPE) > 0) return SkinTier.Mythic;
+                if (def.HasTag(GAME_TAG.HERO_FRAME_TYPE) && def.GetTag(GAME_TAG.HERO_FRAME_TYPE) > 0) return SkinTier.Diamond;
+                return SkinTier.Other;
+            }
+
+            // 所有可收藏的英雄皮肤（按 dbId），卡牌数据没加载好时返回空
+            public static List<EntityDef> GetCollectibleHeroSkins()
+            {
+                var list = new List<EntityDef>();
+                DefLoader defLoader = DefLoader.Get();
+                var index = GameDbf.GetIndex();
+                if (defLoader == null || index == null) return list;
+                foreach (int dbId in index.GetCollectibleCardDbIds())
+                {
+                    EntityDef def = defLoader.GetEntityDef(dbId, false);
+                    if (def == null || def.GetCardType() != TAG_CARDTYPE.HERO || def.GetCardSet() != TAG_CARD_SET.HERO_SKINS) continue;
+                    list.Add(def);
+                }
+                return list;
+            }
+
+            private static Dictionary<TAG_CLASS, List<int>> premiumHeroSkins = null;
+
+            public static Dictionary<TAG_CLASS, List<int>> PremiumHeroSkins
+            {
+                get
+                {
+                    if (premiumHeroSkins != null) return premiumHeroSkins;
+                    try
+                    {
+                        var result = new Dictionary<TAG_CLASS, List<int>>();
+                        foreach (EntityDef def in GetCollectibleHeroSkins())
+                        {
+                            if (GetTier(def) == SkinTier.Other) continue;
+                            int dbId = GameUtils.TranslateCardIdToDbId(def.GetCardId());
+                            if (dbId <= 0) continue;
+                            if (!result.TryGetValue(def.GetClass(), out List<int> list)) result[def.GetClass()] = list = new List<int>();
+                            list.Add(dbId);
+                        }
+                        int count = result.Values.Sum(x => x.Count);
+                        if (count > 0)
+                        {
+                            premiumHeroSkins = result;
+                            MyLogger(BepInEx.Logging.LogLevel.Info, $"RandomPremiumHeroSkin: built-in pool from card tags, {count} skins");
+                            return premiumHeroSkins;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        MyLogger(BepInEx.Logging.LogLevel.Warning, $"RandomPremiumHeroSkin: could not read card tags, using the fallback list: {ex.Message}");
+                    }
+                    return FallbackPremiumHeroSkins;
+                }
+            }
+
+            public static readonly Dictionary<TAG_CLASS, List<int>> FallbackPremiumHeroSkins = new Dictionary<TAG_CLASS, List<int>>
             {
                 { TAG_CLASS.DEATHKNIGHT, new List<int> {
                     112782, // diamond HERO_11z Bolvar Fordragon / 伯瓦尔·弗塔根
                     119017, // diamond HERO_11ae Ursoc / 乌索克
                     127654, // diamond HERO_11aw Undead Katrana / 亡灵卡特拉娜
+                    133263, // diamond HERO_11br Ebon Blade Whitemane / 黑锋怀特迈恩
                     119727, // mythic HERO_11aj Kerrigan / 凯瑞甘
                     120228, // mythic HERO_11ai Arachnid Kerrigan / 蜘蛛女王凯瑞甘
                     133683, // mythic HERO_11be Lich Lord Kel'Thuzad / 巫妖领主克尔苏加德
@@ -196,6 +258,7 @@ namespace HsMod
                     119049, // diamond HERO_06ay Winter Queen / 寒冬女王
                     126110, // mythic HERO_06bj Empress Alexstrasza / 女皇阿莱克丝塔萨
                     131947, // mythic HERO_06bw Dragonqueen Alexstrasza / 红龙女王阿莱克丝塔萨
+                    133222, // mythic HERO_06cd Celestial Yogg-Saron / 星界尤格-萨隆
                 } },
                 { TAG_CLASS.HUNTER, new List<int> {
                     121587, // diamond HERO_05ba Gonk / 贡克

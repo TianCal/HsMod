@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>英雄皮肤轮换</title>
+<style>
+:root {
+  --bg: #eef0f4; --surface: #ffffff; --raise: #e4e7ee; --ink: #1a1f30; --muted: #5f667d; --line: #d5d9e3;
+  --gold: #a87a12; --gold-soft: #f6ebcc; --minus: #b23a3a;
+  --t-mythic: #b3307a; --t-diamond: #1f8aa6; --t-other: #6a738c;
+  --font-body: "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #11141f; --surface: #1a1e2d; --raise: #252a3d; --ink: #e9ebf3; --muted: #9aa1ba; --line: #2c3248;
+    --gold: #e6bb55; --gold-soft: #3b3220; --minus: #ef7a7a;
+    --t-mythic: #ec6fb4; --t-diamond: #5cc7e0; --t-other: #9aa4bf;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #11141f; --surface: #1a1e2d; --raise: #252a3d; --ink: #e9ebf3; --muted: #9aa1ba; --line: #2c3248;
+  --gold: #e6bb55; --gold-soft: #3b3220; --minus: #ef7a7a;
+  --t-mythic: #ec6fb4; --t-diamond: #5cc7e0; --t-other: #9aa4bf;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--font-body); font-size: 14px; line-height: 1.45; }
+button, input { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+[hidden] { display: none !important; }
+
+.app { display: grid; grid-template-columns: 210px minmax(0, 1fr); min-height: 100vh; }
+
+/* sidebar */
+aside { position: sticky; top: 0; height: 100vh; overflow-y: auto; background: var(--surface); border-right: 1px solid var(--line); padding: 18px 12px; display: flex; flex-direction: column; gap: 14px; }
+.brand { padding: 0 8px; }
+.brand a { color: var(--muted); text-decoration: none; font-size: 12px; }
+.brand a:hover { color: var(--ink); }
+.brand h1 { font-size: 18px; margin: 4px 0 2px; letter-spacing: .02em; }
+.mode { font-size: 12px; color: var(--muted); }
+.mode b { font-family: var(--font-mono); font-weight: 600; color: var(--gold); }
+.mode.off b { color: var(--minus); }
+nav { display: grid; gap: 2px; }
+.cls { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: none; border-radius: 8px; padding: 8px 10px; cursor: pointer; text-align: left; }
+.cls:hover { background: var(--raise); }
+.cls[aria-current="true"] { background: var(--ink); color: var(--bg); }
+.cls .nm { flex: 1; }
+.cls .n { font-family: var(--font-mono); font-size: 12px; opacity: .7; }
+.cls .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--gold); visibility: hidden; }
+.cls.dirty .dot { visibility: visible; }
+.side-foot { margin-top: auto; font-size: 12px; color: var(--muted); padding: 0 8px; word-break: break-all; }
+
+/* main */
+main { padding: 18px 28px 110px; display: grid; gap: 22px; align-content: start; }
+.bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; position: sticky; top: 0; z-index: 5; background: var(--bg); padding: 10px 0; margin-top: -10px; }
+.bar h2 { margin: 0; font-size: 22px; }
+.bar .sum { color: var(--muted); font-size: 13px; }
+.bar .sum b { color: var(--ink); font-family: var(--font-mono); }
+.search { margin-left: auto; width: 260px; border: 1px solid var(--line); background: var(--surface); border-radius: 8px; padding: 7px 10px; }
+.chips { display: flex; gap: 6px; }
+.chip { border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 4px 12px; cursor: pointer; font-size: 13px; }
+.chip[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+
+section h3 { margin: 0 0 10px; font-size: 14px; display: flex; gap: 8px; align-items: baseline; }
+section h3 .n { font-family: var(--font-mono); color: var(--muted); font-weight: 400; font-size: 12px; }
+section h3 .hint { color: var(--muted); font-weight: 400; font-size: 12px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 14px; }
+.empty { color: var(--muted); font-size: 13px; padding: 8px 0; }
+
+.card { position: relative; border: 0; padding: 0; background: none; cursor: pointer; text-align: center; display: grid; gap: 6px; }
+.pic { position: relative; aspect-ratio: 235 / 306; border-radius: 12px; overflow: hidden; background: var(--raise); box-shadow: 0 0 0 1px var(--line); transition: transform .12s, box-shadow .12s; }
+.pic img { width: 100%; height: 100%; object-fit: cover; display: block; }
+/* 维基图片加载不了时用 HearthstoneJSON 的整张卡图（256x388），只露出头像拱门和名字条（约 x 40-216, y 14-243） */
+.pic img.fallback { position: absolute; width: 145.45%; height: auto; max-width: none; left: -22.73%; top: -5.9%; object-fit: initial; }
+.card:hover .pic { transform: translateY(-2px); box-shadow: 0 0 0 1px var(--line), 0 6px 18px rgba(0,0,0,.18); }
+.card.on .pic { box-shadow: 0 0 0 3px var(--gold); }
+.card.builtin { cursor: default; }
+.card.out .pic img { opacity: .4; filter: grayscale(.7); }
+.card.builtin:hover .pic { transform: none; }
+.check { position: absolute; top: 8px; right: 8px; width: 26px; height: 26px; border-radius: 50%; background: rgba(0,0,0,.45); color: #fff; display: grid; place-items: center; font-size: 15px; font-weight: 700; }
+.card.on .check { background: var(--gold); }
+.card:not(.on) .check::after { content: "+"; }
+.card.on .check::after { content: "✓"; }
+.card.builtin .check { display: none; }
+.tag { position: absolute; left: 8px; bottom: 8px; font-size: 11px; padding: 1px 7px; border-radius: 999px; color: #fff; background: var(--t-other); }
+.tag.mythic { background: var(--t-mythic); }
+.tag.diamond { background: var(--t-diamond); }
+.chg { position: absolute; top: 8px; left: 8px; font-size: 11px; padding: 1px 7px; border-radius: 999px; background: var(--gold-soft); color: var(--gold); font-weight: 600; }
+.chg.minus { color: var(--minus); }
+.nm1 { font-size: 13px; font-weight: 600; line-height: 1.3; }
+.nm2 { font-size: 11px; color: var(--muted); line-height: 1.25; margin-top: -4px; }
+.nm2 code { font-family: var(--font-mono); }
+
+/* save bar */
+.save { position: fixed; left: 210px; right: 0; bottom: 0; z-index: 10; background: var(--surface); border-top: 1px solid var(--line); padding: 12px 28px; display: flex; align-items: center; gap: 12px; }
+.save .msg { flex: 1; font-size: 13px; color: var(--muted); }
+.save .msg b { color: var(--ink); }
+.btn { border: 1px solid var(--line); background: var(--surface); border-radius: 8px; padding: 7px 16px; cursor: pointer; }
+.btn.primary { background: var(--gold); border-color: var(--gold); color: #fff; font-weight: 600; }
+.btn:disabled { opacity: .5; cursor: default; }
+.err { color: var(--minus); }
+
+.loading { padding: 60px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside>
+    <div class="brand">
+      <a href="/">← HsMod 首页</a>
+      <h1>英雄皮肤轮换</h1>
+      <div class="mode" id="mode"></div>
+    </div>
+    <nav id="nav"></nav>
+    <div class="side-foot" id="file"></div>
+  </aside>
+  <main id="main"><div class="loading">正在读取皮肤列表…</div></main>
+</div>
+<div class="save" id="save" hidden>
+  <div class="msg" id="msg"></div>
+  <button class="btn" id="revert">还原</button>
+  <button class="btn primary" id="saveBtn">保存</button>
+</div>
+<script>
+const CLASS_ZH = { DEATHKNIGHT: '死亡骑士', DEMONHUNTER: '恶魔猎手', DRUID: '德鲁伊', HUNTER: '猎人', MAGE: '法师', PALADIN: '圣骑士', PRIEST: '牧师', ROGUE: '潜行者', SHAMAN: '萨满祭司', WARLOCK: '术士', WARRIOR: '战士' };
+const TIER_ZH = { mythic: '神话', diamond: '钻石', other: '' };
+const MODE_ZH = { Disabled: '已关闭', Mix: '混搭', All: '全部钻石/神话', Owned: '已拥有' };
+
+let data = null, cur = null, filter = 'all', query = '';
+let saved = {}, picks = {};   // class -> Set(dbId)
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const wikiUrl = c => `https://hearthstone.wiki.gg/images/thumb/${c}.png/235px-${c}.png`;
+const renderUrl = c => `https://art.hearthstonejson.com/v1/render/latest/zhCN/256x/${c}.png`;
+
+function imgFail(img) {
+  if (img.dataset.fb) return;
+  img.dataset.fb = 1;
+  img.classList.add('fallback');
+  img.src = renderUrl(img.dataset.card);
+}
+
+async function load() {
+  try {
+    const r = await fetch('/api/heroskins', { cache: 'no-store' });
+    data = await r.json();
+    if (data.error) throw new Error(data.error);
+  } catch (e) {
+    $('main').innerHTML = `<div class="loading err">读取失败：${esc(e.message)}</div>`;
+    return;
+  }
+  for (const [c, list] of Object.entries(data.classes)) {
+    saved[c] = new Set(list.filter(s => s.pick).map(s => s.id));
+    picks[c] = new Set(saved[c]);
+  }
+  const m = $('mode');
+  m.innerHTML = `随机高级皮肤：<b>${esc(MODE_ZH[data.mode] || data.mode)}</b>`;
+  m.classList.toggle('off', data.mode !== 'Mix');
+  if (data.mode !== 'Mix') m.innerHTML += '<br>精选只在“混搭”模式下生效';
+  $('file').textContent = data.file || '';
+  if (!data.ready) {
+    $('main').innerHTML = '<div class="loading">卡牌数据还没加载完，进入游戏主界面后刷新这个页面。</div>';
+    return;
+  }
+  const want = location.hash.slice(1).toUpperCase();
+  cur = data.classes[want] ? want : Object.keys(data.classes)[0];
+  render();
+}
+
+function dirtyCount(c) {
+  let n = 0;
+  for (const id of picks[c]) if (!saved[c].has(id)) n++;
+  for (const id of saved[c]) if (!picks[c].has(id)) n++;
+  return n;
+}
+
+function renderNav() {
+  $('nav').innerHTML = Object.keys(data.classes).map(c => {
+    const builtin = data.classes[c].filter(s => s.tier !== 'other').length;
+    return `<button class="cls${dirtyCount(c) ? ' dirty' : ''}" data-c="${c}" aria-current="${c === cur}">
+      <span class="nm">${CLASS_ZH[c] || c}</span><span class="dot"></span><span class="n">${builtin}+${picks[c].size}</span></button>`;
+  }).join('');
+}
+
+function matches(s) {
+  if (!query) return true;
+  const q = query.toLowerCase();
+  return s.name.toLowerCase().includes(q) || s.en.toLowerCase().includes(q) || s.card.toLowerCase().includes(q) || String(s.id) === q;
+}
+
+function card(s) {
+  const builtin = s.tier !== 'other';
+  const on = builtin || picks[cur].has(s.id);
+  let chg = '';
+  const out = !builtin && !on && saved[cur].has(s.id);
+  if (!builtin && on !== saved[cur].has(s.id)) chg = on ? '<span class="chg">新加</span>' : '<span class="chg minus">移出</span>';
+  const tag = builtin ? `<span class="tag ${s.tier}">${TIER_ZH[s.tier]} · 内置</span>` : '';
+  const sub = s.en && s.en !== s.name ? esc(s.en) + ' · ' : '';
+  return `<button class="card${on ? ' on' : ''}${out ? ' out' : ''}${builtin ? ' builtin' : ''}" data-id="${s.id}" title="${esc(s.name)}  ${esc(s.card)}  ${s.id}"${builtin ? ' tabindex="-1"' : ''}>
+    <div class="pic"><img loading="lazy" alt="" referrerpolicy="no-referrer" src="${wikiUrl(s.card)}" data-card="${esc(s.card)}" onerror="imgFail(this)">
+      <span class="check"></span>${tag}${chg}</div>
+    <div class="nm1">${esc(s.name)}</div>
+    <div class="nm2">${sub}<code>${s.id}</code></div></button>`;
+}
+
+function section(title, list, hint) {
+  return `<section><h3>${title}<span class="n">${list.length}</span>${hint ? `<span class="hint">${hint}</span>` : ''}</h3>
+    ${list.length ? `<div class="grid">${list.map(card).join('')}</div>` : '<div class="empty">没有</div>'}</section>`;
+}
+
+function render() {
+  renderNav();
+  const all = data.classes[cur].filter(matches);
+  const builtin = all.filter(s => s.tier !== 'other');
+  // 未保存的移出先留在精选里（变暗），保存后才落到“其他皮肤”
+  const inPool = s => picks[cur].has(s.id) || saved[cur].has(s.id);
+  const picked = all.filter(s => s.tier === 'other' && inPool(s));
+  const rest = all.filter(s => s.tier === 'other' && !inPool(s));
+  const total = data.classes[cur].filter(s => s.tier !== 'other').length + picks[cur].size;
+  let html = `<div class="bar"><h2>${CLASS_ZH[cur] || cur}</h2>
+    <span class="sum">轮换池 <b>${total}</b> 个皮肤</span>
+    <div class="chips">${[['all', '全部'], ['pool', '轮换池'], ['rest', '未选']].map(([k, t]) =>
+      `<button class="chip" data-f="${k}" aria-pressed="${filter === k}">${t}</button>`).join('')}</div>
+    <input class="search" id="q" type="search" placeholder="搜中文名 / 英文名 / cardId / dbId" value="${esc(query)}"></div>`;
+  if (filter !== 'rest') {
+    html += section('精选', picked, '点击移出，再点一次放回');
+    html += section('钻石 / 神话', builtin, '内置，固定在轮换池里');
+  }
+  if (filter !== 'pool') html += section('其他皮肤', rest, '点击加入精选');
+  $('main').innerHTML = html;
+  const q = $('q');
+  q.addEventListener('input', () => { query = q.value.trim(); const pos = q.selectionStart; render(); const n = $('q'); n.focus(); n.setSelectionRange(pos, pos); });
+  renderSave();
+}
+
+function renderSave(status) {
+  const n = Object.keys(picks).reduce((a, c) => a + dirtyCount(c), 0);
+  $('save').hidden = !n && !status;
+  if (status) { $('msg').innerHTML = status; return; }
+  const parts = Object.keys(picks).filter(c => dirtyCount(c)).map(c => `${CLASS_ZH[c]} ${dirtyCount(c)}`);
+  $('msg').innerHTML = `<b>${n}</b> 处未保存的改动（${parts.join('，')}）`;
+  $('saveBtn').disabled = $('revert').disabled = false;
+}
+
+document.addEventListener('click', e => {
+  const cls = e.target.closest('.cls');
+  if (cls) { cur = cls.dataset.c; history.replaceState(null, '', '#' + cur.toLowerCase()); render(); window.scrollTo(0, 0); return; }
+  const chip = e.target.closest('.chip');
+  if (chip) { filter = chip.dataset.f; render(); return; }
+  const c = e.target.closest('.card');
+  if (c && !c.classList.contains('builtin')) {
+    const id = +c.dataset.id, set = picks[cur];
+    set.has(id) ? set.delete(id) : set.add(id);
+    const y = window.scrollY; render(); window.scrollTo(0, y);
+  }
+});
+
+$('revert').addEventListener('click', () => {
+  for (const c in saved) picks[c] = new Set(saved[c]);
+  render();
+});
+
+$('saveBtn').addEventListener('click', async () => {
+  const body = {};
+  for (const c in picks) body[c] = data.classes[c].filter(s => picks[c].has(s.id)).map(s => s.id);
+  $('saveBtn').disabled = $('revert').disabled = true;
+  try {
+    const r = await fetch('/heroskins/save', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-HsMod-HeroSkins': 'save' }, body: JSON.stringify(body) });
+    const text = (await r.text()).trim();
+    if (!r.ok) throw new Error(text || r.status);
+    for (const c in picks) saved[c] = new Set(picks[c]);
+    render();
+    renderSave(`已保存 ${JSON.parse(text).saved} 个精选，下一轮抽皮肤时生效。`);
+    setTimeout(() => renderSave(), 2500);
+  } catch (e) {
+    renderSave(`<span class="err">保存失败：${esc(e.message)}</span>`);
+    $('saveBtn').disabled = $('revert').disabled = false;
+  }
+});
+
+load();
+</script>
+</body>
+</html>
