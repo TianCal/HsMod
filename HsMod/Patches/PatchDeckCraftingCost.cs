@@ -1,4 +1,6 @@
+using BepInEx.Logging;
 using HarmonyLib;
+using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using UnityEngine;
@@ -36,7 +38,27 @@ namespace HsMod
                 return false;
             }
 
+            private static bool loggedRefreshError;
+
+            // A failure here must not break the deck tray (its count and scrolling), e.g. after a game update.
             private static bool RefreshCostLabel(CollectionDeckTray tray)
+            {
+                try
+                {
+                    return RefreshCostLabelCore(tray);
+                }
+                catch (Exception e)
+                {
+                    if (!loggedRefreshError)
+                    {
+                        loggedRefreshError = true;
+                        Utils.MyLogger(LogLevel.Error, $"PatchDeckCraftingCost: {e}");
+                    }
+                    return false;
+                }
+            }
+
+            private static bool RefreshCostLabelCore(CollectionDeckTray tray)
             {
                 if (tray.m_countLabelText == null ||
                     tray.GetCurrentContentType() != DeckTray.DeckContentTypes.Cards)
@@ -120,7 +142,7 @@ namespace HsMod
                         continue;
                     }
 
-                    var card = collection.GetCard(slot.CardID, TAG_PREMIUM.NORMAL);
+                    var card = collection.GetCard(slot.CardID, TAG_PREMIUM.NORMAL, 0);
                     if (card?.IsCraftable != true)
                     {
                         hasUncraftableCards = true;
@@ -129,7 +151,7 @@ namespace HsMod
 
                     if (!prices.TryGetValue(slot.CardID, out int cost))
                     {
-                        cost = CraftingManager.GetCardValue(slot.CardID, TAG_PREMIUM.NORMAL)?.GetBuyValue() ?? 0;
+                        cost = CraftingManager.GetCardValue(slot.CardID, TAG_PREMIUM.NORMAL, 0)?.GetBuyValue() ?? 0;
                         if (cost > 0)
                         {
                             prices.Add(slot.CardID, cost);

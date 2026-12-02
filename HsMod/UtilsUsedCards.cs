@@ -211,10 +211,10 @@ namespace HsMod
                     var sell = new Dictionary<TAG_PREMIUM, int>();
                     foreach (var premium in Premiums)
                     {
-                        owned[premium] = collectionManager.GetNumCopiesInCollection(cardId, premium);
+                        owned[premium] = collectionManager.GetOwnedCount(cardId, premium);
                         // 不要在网页线程里调用 CraftingManager.Get()：对象不存在时会在当前线程创建、加载资源，导致游戏崩溃
                         sell[premium] = card.Value.TryGetValue(premium, out var record) && record.IsCraftable
-                            ? CraftingManager.GetCardValue(cardId, premium)?.GetSellValue() ?? 0 : 0;
+                            ? CraftingManager.GetCardValue(cardId, premium, record.VariantId)?.GetSellValue() ?? 0 : 0;
                     }
 
                     int keep = !extra ? 0 : first.Rarity == TAG_RARITY.LEGENDARY ? 1 : 2;
@@ -449,7 +449,7 @@ namespace HsMod
                         // 刚卖掉这张卡的另一个版本：收藏里的数量要等服务器另发通知才更新，
                         // 否则这一行会带着旧数量发出去被服务器拒绝。最多等 CollectionSyncSeconds 秒
                         if (next.CardId == lastSoldCardId && now - lastSoldTime < CollectionSyncSeconds
-                            && CollectionManager.Get().GetNumCopiesInCollection(lastSoldCardId, lastSoldPremium) != lastSoldRemaining)
+                            && CollectionManager.Get().GetOwnedCount(lastSoldCardId, lastSoldPremium) != lastSoldRemaining)
                             return;
                         queue.RemoveAt(0);
                         SendNext(next, now);
@@ -510,14 +510,14 @@ namespace HsMod
             {
                 // 发之前按当前收藏和设置把这张卡重新算一遍：拥有张数、要分解的张数都和确认时一样才发
                 CollectionManager collectionManager = CollectionManager.Get();
-                int normal = collectionManager.GetNumCopiesInCollection(card.CardId, TAG_PREMIUM.NORMAL);
-                int golden = collectionManager.GetNumCopiesInCollection(card.CardId, TAG_PREMIUM.GOLDEN);
-                int signature = collectionManager.GetNumCopiesInCollection(card.CardId, TAG_PREMIUM.SIGNATURE);
-                int diamond = collectionManager.GetNumCopiesInCollection(card.CardId, TAG_PREMIUM.DIAMOND);
+                int normal = collectionManager.GetOwnedCount(card.CardId, TAG_PREMIUM.NORMAL);
+                int golden = collectionManager.GetOwnedCount(card.CardId, TAG_PREMIUM.GOLDEN);
+                int signature = collectionManager.GetOwnedCount(card.CardId, TAG_PREMIUM.SIGNATURE);
+                int diamond = collectionManager.GetOwnedCount(card.CardId, TAG_PREMIUM.DIAMOND);
                 var file = UsedCards.Load();
                 var fresh = file == null ? new List<UsedCards.Candidate>()
                     : UsedCards.GetCandidates(file, DisenchantSettings.Get(), card.CardId).Where(x => x.Premium == card.Premium).ToList();
-                NetCache.CardValue value = CraftingManager.GetCardValue(card.CardId, card.Premium);
+                NetCache.CardValue value = CraftingManager.GetCardValue(card.CardId, card.Premium, 0);
                 if (fresh.Count != 1 || fresh[0].Owned != card.Owned || fresh[0].Count != card.Count || value == null || value.GetSellValue() <= 0)
                 {
                     string state = fresh.Count == 1 ? $"现有 {fresh[0].Owned} 张、可分解 {fresh[0].Count} 张" : "已不在清单里";
