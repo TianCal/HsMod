@@ -410,6 +410,7 @@ namespace HsMod
             {
                 public List<int> bag = new List<int>();   // 这一轮还没出现的皮肤，按出现顺序
                 public int last = -1;                     // 上一次抽到的皮肤
+                public List<int> pool;                    // 上一次抽时的全部候选，用来发现新加入的皮肤
             }
 
             private static Dictionary<string, BagState> LoadBags()
@@ -452,8 +453,18 @@ namespace HsMod
                     bags[heroClass.ToString()] = state = new BagState();
                 if (state.bag == null) state.bag = new List<int>();
                 List<int> bag = state.bag;
-                // 切换模式后候选可能变少，去掉已经不在候选里的
+                // 切换模式或改了 HsMixHeroSkins.json 后候选可能变少，去掉已经不在候选里的
                 bag.RemoveAll(x => !candidates.Contains(x));
+                // 新加入的皮肤随机插进这一轮剩下的里面，不用等下一轮（旧进度文件没有 pool，就不插）
+                if (state.pool != null && bag.Count > 0)
+                {
+                    foreach (int dbId in candidates.Where(x => !state.pool.Contains(x) && !bag.Contains(x)))
+                    {
+                        bag.Insert(random.Next(bag.Count + 1), dbId);
+                        MyLogger(BepInEx.Logging.LogLevel.Info, $"RandomPremiumHeroSkin: {heroClass} added {dbId} to this round");
+                    }
+                }
+                state.pool = new List<int>(candidates);
                 if (bag.Count == 0)
                 {
                     bag.AddRange(candidates);

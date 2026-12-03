@@ -274,7 +274,7 @@ $('saveBtn').addEventListener('click', async () => {
     for (const c in picks) saved[c] = new Set(picks[c]);
     render();
     const res = JSON.parse(text);
-    renderSave(`已保存：精选 ${res.saved} 个，排除内置 ${res.excluded || 0} 个。排除的马上不再出现，新精选下一轮加入。`);
+    renderSave(`已保存：精选 ${res.saved} 个，排除内置 ${res.excluded || 0} 个。排除的不再出现，新加的随机插进这一轮。`);
     setTimeout(() => renderSave(), 2500);
   } catch (e) {
     renderSave(`<span class="err">保存失败：${esc(e.message)}</span>`);
