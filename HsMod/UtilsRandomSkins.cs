@@ -42,7 +42,7 @@ namespace HsMod
             private const string DefaultMixFile = @"// 随机高级皮肤“混搭（Mix）”模式额外加入的精选皮肤，HsMod 每次启动时读取，改完要重启游戏。
 // 键是职业：DEATHKNIGHT DEMONHUNTER DRUID HUNTER MAGE PALADIN PRIEST ROGUE SHAMAN WARLOCK WARRIOR
 // 值是皮肤列表，每项可以写 dbId（数字）或 cardId（字符串，如 ""HERO_04bf""）。
-// 同职业的钻石和神话皮肤已经内置，不用写在这里。
+// 同职业的钻石和神话皮肤已经内置，不用写在这里；不想要的内置皮肤在前面加 - 排除，如 -133263。
 {
   ""PALADIN"": [
     123699, // HERO_04bf 格尔宾·梅卡托克
@@ -371,16 +371,31 @@ namespace HsMod
                 return !string.IsNullOrEmpty(newHeroPowerCardId);
             }
 
+            // 把某职业的 HsMixHeroSkins.json 条目分成精选（加入）和排除（前面带 -，从内置钻石/神话池里去掉）
+            public static void ParseMixEntries(TAG_CLASS heroClass, out List<int> extra, out HashSet<int> excluded)
+            {
+                extra = new List<int>();
+                excluded = new HashSet<int>();
+                if (!MixHeroSkins.TryGetValue(heroClass, out List<string> mix)) return;
+                foreach (string entry in mix)
+                {
+                    bool exclude = entry.StartsWith("-");
+                    int dbId = ResolveMixSkin(exclude ? entry.Substring(1).Trim() : entry);
+                    if (dbId <= 0) continue;
+                    if (exclude) excluded.Add(dbId);
+                    else if (!extra.Contains(dbId)) extra.Add(dbId);
+                }
+            }
+
             private static int Pick(TAG_CLASS heroClass)
             {
+                ParseMixEntries(heroClass, out List<int> extra, out HashSet<int> excluded);
                 List<int> candidates = new List<int>();
+                // 排除在“全部”和“混搭”两种模式下都生效；精选只在混搭模式下加入
                 if (PremiumHeroSkins.TryGetValue(heroClass, out List<int> premium))
-                    candidates.AddRange(premium);
-                if (randomPremiumHeroSkin.Value == RandomPremiumSkinMode.Mix && MixHeroSkins.TryGetValue(heroClass, out List<string> mix))
-                {
-                    foreach (int dbId in mix.Select(ResolveMixSkin))
-                        if (dbId > 0 && !candidates.Contains(dbId)) candidates.Add(dbId);
-                }
+                    candidates.AddRange(premium.Where(x => !excluded.Contains(x)));
+                if (randomPremiumHeroSkin.Value == RandomPremiumSkinMode.Mix)
+                    candidates.AddRange(extra.Where(x => !candidates.Contains(x)));
                 if (candidates.Count == 0) return -1;
                 return DrawFromBag(heroClass, candidates);
             }

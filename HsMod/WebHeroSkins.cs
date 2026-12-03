@@ -40,18 +40,6 @@ namespace HsMod
             catch { return fallback; }
         }
 
-        private static HashSet<int> ResolvedPicks(TAG_CLASS heroClass)
-        {
-            var set = new HashSet<int>();
-            if (RandomPremiumHeroSkin.MixHeroSkins.TryGetValue(heroClass, out List<string> list))
-                foreach (string entry in list)
-                {
-                    int dbId = RandomPremiumHeroSkin.ResolveMixSkin(entry);
-                    if (dbId > 0) set.Add(dbId);
-                }
-            return set;
-        }
-
         public class SkinRow
         {
             public int id { get; set; }
@@ -60,6 +48,7 @@ namespace HsMod
             public string en { get; set; }
             public string tier { get; set; }
             public bool pick { get; set; }
+            public bool excluded { get; set; }
         }
 
         public class SkinsResponse
@@ -77,7 +66,7 @@ namespace HsMod
             var classes = new Dictionary<string, List<SkinRow>>();
             foreach (TAG_CLASS heroClass in ClassOrder)
             {
-                var picks = ResolvedPicks(heroClass);
+                RandomPremiumHeroSkin.ParseMixEntries(heroClass, out List<int> picks, out HashSet<int> excluded);
                 var rows = new List<SkinRow>();
                 foreach (var def in skins.Where(x => x.GetClass() == heroClass))
                 {
@@ -92,7 +81,8 @@ namespace HsMod
                         name = name,
                         en = EnglishName(dbId, name),
                         tier = tier == RandomPremiumHeroSkin.SkinTier.Mythic ? "mythic" : tier == RandomPremiumHeroSkin.SkinTier.Diamond ? "diamond" : "other",
-                        pick = picks.Contains(dbId) && tier == RandomPremiumHeroSkin.SkinTier.Other
+                        pick = picks.Contains(dbId) && tier == RandomPremiumHeroSkin.SkinTier.Other,
+                        excluded = excluded.Contains(dbId) && tier != RandomPremiumHeroSkin.SkinTier.Other
                     });
                 }
                 classes[heroClass.ToString()] = rows.OrderByDescending(x => x.id).ToList();
@@ -110,10 +100,11 @@ namespace HsMod
         private const string FileHeader = @"// 随机高级皮肤“混搭（Mix）”模式额外加入的精选皮肤，由 HsMod 网页 /heroskins 生成，也可以手改（改完重启游戏）。
 // 键是职业：DEATHKNIGHT DEMONHUNTER DRUID HUNTER MAGE PALADIN PRIEST ROGUE SHAMAN WARLOCK WARRIOR
 // 值是皮肤列表，每项可以写 dbId（数字）或 cardId（字符串，如 ""HERO_04bf""）。
-// 同职业的钻石和神话皮肤已经内置，不用写在这里。
+// 同职业的钻石和神话皮肤已经内置，不用写在这里；不想要的内置皮肤在前面加 - 排除，如 -133263。
+// 排除在“全部”模式下也生效。
 ";
 
-        // body: { "PALADIN": [dbId, ...], ... }，是全部职业的完整精选列表
+        // body: { "PALADIN": [dbId, ...], ... }，是全部职业的完整列表；正数是精选，负数是排除的内置皮肤
         public static bool SaveMixPicks(string body, out string output)
         {
             Dictionary<string, List<int>> request;
@@ -129,29 +120,31 @@ namespace HsMod
             var sb = new StringBuilder(FileHeader);
             sb.Append("{\n");
             var blocks = new List<string>();
-            int total = 0;
+            int total = 0, totalExcluded = 0;
             foreach (TAG_CLASS heroClass in ClassOrder)
             {
                 var key = request.Keys.FirstOrDefault(k => string.Equals(k, heroClass.ToString(), StringComparison.OrdinalIgnoreCase));
                 if (key == null) continue;
-                var ids = (request[key] ?? new List<int>()).Distinct()
-                    .Where(id => byId.TryGetValue(id, out var def) && def.GetClass() == heroClass
-                        && RandomPremiumHeroSkin.GetTier(def) == RandomPremiumHeroSkin.SkinTier.Other)
-                    .ToList();
+                // 精选必须是这个职业的普通皮肤，排除必须是这个职业的内置钻石/神话皮肤
+                bool Valid(int id) => byId.TryGetValue(Math.Abs(id), out var def) && def.GetClass() == heroClass
+                    && (RandomPremiumHeroSkin.GetTier(def) == RandomPremiumHeroSkin.SkinTier.Other) == (id > 0);
+                var all = (request[key] ?? new List<int>()).Distinct().Where(Valid).ToList();
+                var ids = all.Where(id => id > 0).Concat(all.Where(id => id < 0)).ToList();
+                total += all.Count(id => id > 0);
+                totalExcluded += all.Count(id => id < 0);
                 if (ids.Count == 0) continue;
                 var block = new StringBuilder($"  \"{heroClass}\": [\n");
                 for (int i = 0; i < ids.Count; i++)
                 {
-                    var def = byId[ids[i]];
+                    var def = byId[Math.Abs(ids[i])];
                     string name = def.GetName();
-                    string en = EnglishName(ids[i], name);
-                    string label = en == name ? name : $"{en} / {name}";
+                    string en = EnglishName(Math.Abs(ids[i]), name);
+                    string label = (ids[i] < 0 ? "排除 " : "") + (en == name ? name : $"{en} / {name}");
                     string num = ids[i] + (i < ids.Count - 1 ? "," : "");
                     block.Append($"    {num.PadRight(8)}// {def.GetCardId()} {label.Replace("\n", " ")}\n");
                 }
                 block.Append("  ]");
                 blocks.Add(block.ToString());
-                total += ids.Count;
             }
             sb.Append(string.Join(",\n", blocks));
             sb.Append("\n}\n");
@@ -167,8 +160,8 @@ namespace HsMod
             catch (Exception ex) { output = "write failed: " + ex.Message; return false; }
 
             RandomPremiumHeroSkin.LoadMixSkins();
-            MyLogger(BepInEx.Logging.LogLevel.Info, $"RandomPremiumHeroSkin: saved {total} mix skins from /heroskins");
-            output = "{\"saved\":" + total + "}";
+            MyLogger(BepInEx.Logging.LogLevel.Info, $"RandomPremiumHeroSkin: saved {total} mix skins, {totalExcluded} excluded, from /heroskins");
+            output = "{\"saved\":" + total + ",\"excluded\":" + totalExcluded + "}";
             return true;
         }
     }
