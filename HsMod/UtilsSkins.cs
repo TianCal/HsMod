@@ -7,12 +7,13 @@ namespace HsMod
     public partial class Utils
     {
         private static GameState randomPremiumGame;
-        private static readonly Dictionary<string, bool> randomPremiumPicks = new Dictionary<string, bool>();
+        private static readonly Dictionary<string, TAG_PREMIUM> randomPremiumPicks = new Dictionary<string, TAG_PREMIUM>();
         private static readonly Random randomPremium = new Random();
 
-        // 同时有钻石和异画的卡，按“实体 ID + 卡牌 ID”在本局内只抽一次，之后一直沿用。
+        // 同时有钻石和异画的卡，按“实体 ID + 卡牌 ID”在本局内只抽一次，之后一直沿用：
+        // 金卡 10%，钻石、异画各 45%。
         // 变形后卡牌 ID 不同会重新抽；新的一局（新的 GameState）清空记录。
-        private static bool RandomPicksSignature(EntityBase entity)
+        private static TAG_PREMIUM RandomPremiumPick(EntityBase entity)
         {
             GameState gameState = GameState.Get();
             if (!ReferenceEquals(gameState, randomPremiumGame))
@@ -21,12 +22,13 @@ namespace HsMod
                 randomPremiumGame = gameState;
             }
             string key = entity.GetEntityId() + ":" + entity.GetCardId();
-            if (!randomPremiumPicks.TryGetValue(key, out bool pickSignature))
+            if (!randomPremiumPicks.TryGetValue(key, out TAG_PREMIUM pick))
             {
-                pickSignature = randomPremium.Next(2) == 0;
-                randomPremiumPicks[key] = pickSignature;
+                int roll = randomPremium.Next(100);
+                pick = roll < 10 ? TAG_PREMIUM.GOLDEN : roll < 55 ? TAG_PREMIUM.SIGNATURE : TAG_PREMIUM.DIAMOND;
+                randomPremiumPicks[key] = pick;
             }
-            return pickSignature;
+            return pick;
         }
 
         public static bool GetPremiumType<T>(ref T ___m_entity, ref TAG_PREMIUM __result)
@@ -89,10 +91,21 @@ namespace HsMod
                                     ___m_entity.SetTag(GAME_TAG.HAS_DIAMOND_QUALITY, true);
                                 }
 
-                                // 异画优先；开启钻石异画随机时，每张实体卡每局随机选一个
-                                if (___m_entity.HasTag(GAME_TAG.HAS_SIGNATURE_QUALITY) &&
-                                    isSignatureCardStateEnable.Value &&
-                                    (signatureDiamondRandom.Value ? RandomPicksSignature(___m_entity) : signatureFirst.Value))
+                                bool hasSignature = ___m_entity.HasTag(GAME_TAG.HAS_SIGNATURE_QUALITY) && isSignatureCardStateEnable.Value;
+
+                                // 开启钻石异画黄金随机时，每张实体卡每局在金卡/钻石/异画里随机选一个
+                                if (hasSignature && signatureDiamondGoldenRandom.Value)
+                                {
+                                    TAG_PREMIUM pick = RandomPremiumPick(___m_entity);
+                                    if (pick != TAG_PREMIUM.DIAMOND)
+                                    {
+                                        ___m_entity.SetTag(GAME_TAG.PREMIUM, pick);
+                                        __result = pick;
+                                        return false;
+                                    }
+                                }
+                                // 异画优先
+                                else if (hasSignature && signatureFirst.Value)
                                 {
                                     ___m_entity.SetTag(GAME_TAG.PREMIUM, TAG_PREMIUM.SIGNATURE);
                                     __result = TAG_PREMIUM.SIGNATURE;
