@@ -154,7 +154,7 @@
 	"signatureFirst.description": "异画优先级大于钻石，默认false",
 	"signatureDiamondGoldenRandom.name": "钻石异画黄金随机",
 	"signatureDiamondGoldenRandom.label": "炉石",
-	"signatureDiamondGoldenRandom.description": "卡牌同时有钻石和异画时，每张卡每局随机选一个：金卡 10%，钻石、异画各 45%（开启后忽略异画优先），默认false",
+	"signatureDiamondGoldenRandom.description": "有钻石或异画的卡，每张卡每局随机选一个：两种都有时金卡 10%、钻石和异画各 45%；只有一种时那一种 70%、金卡 30%（开启后忽略异画优先），默认false",
 	"previewCardPlaySounds.name": "卡牌预览播放音效",
 	"previewCardPlaySounds.label": "炉石",
 	"previewCardPlaySounds.description": "收藏右键卡牌预览时，播放其入场音效，默认true",

@@ -154,7 +154,7 @@
 	"signatureFirst.description": "傳說造型的品質高於鑽石，預設為[關閉]",
 	"signatureDiamondGoldenRandom.name": "鑽石傳說造型黃金隨機",
 	"signatureDiamondGoldenRandom.label": "爐石戰記",
-	"signatureDiamondGoldenRandom.description": "卡牌同時有鑽石與傳說造型時，每張卡每局隨機選一個：金卡 10%，鑽石、傳說造型各 45%（開啟後忽略傳說造型優先），預設為[關閉]",
+	"signatureDiamondGoldenRandom.description": "有鑽石或傳說造型的卡，每張卡每局隨機選一個：兩種都有時金卡 10%、鑽石與傳說造型各 45%；只有一種時該外觀 70%、金卡 30%（開啟後忽略傳說造型優先），預設為[關閉]",
 	"previewCardPlaySounds.name": "卡牌預覽播放音效",
 	"previewCardPlaySounds.label": "爐石戰記",
 	"previewCardPlaySounds.description": "在收藏中以右鍵預覽卡牌時，播放其登場音效，預設為[開啟]",
