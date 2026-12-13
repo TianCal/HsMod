@@ -1,14 +1,17 @@
-# Writes the saved login token into client.config and starts Hearthstone.exe
+﻿# Writes the saved login token into client.config and starts Hearthstone.exe
 # directly (BepInEx/HsMod load through winhttp.dll), without the Battle.net app.
 #   launch_hsmod.ps1 [-Account <name>] [-WriteConfigOnly]
 #   -Account          use .hsmod_token.<name> (e.g. ct) instead of .hsmod_token
 #   -WriteConfigOnly  just rebuild client.config and exit
 #   -WindowSize WxH   start the game with a WxH physical-pixel client area (e.g. 3324x1957)
 #   -WindowPos X,Y    with -WindowSize, also place the window's top-left corner at X,Y
+#   -HsAutoAccount <id>    log in with that HsAuto account's saved token
+#   -PickHsAutoAccount     show a list of every HsAuto account and launch the one picked
 param(
     [string]$Account = "",
     [switch]$WriteConfigOnly,
     [string]$HsAutoAccount,
+    [switch]$PickHsAutoAccount,
     [switch]$UseHsAutoToken,
     [string]$WindowSize,
     [string]$WindowPos
@@ -72,29 +75,155 @@ if (-not $WriteConfigOnly -and (Get-Process Hearthstone -ErrorAction SilentlyCon
     exit 1
 }
 
-if ($HsAutoAccount) {
-    if ($Account -or $UseHsAutoToken) { throw 'Conflicting HsMod account options.' }
-    $mode = if ($WriteConfigOnly) { 'config' } else { 'launch' }
+# Prefer the running HsAuto (the offline build AtlasAuto, or an older HsAuto.Offline / Maintenance build), then the newest install in Downloads.
+function Find-HsAutoApp {
     $sessionId = (Get-Process -Id $PID).SessionId
-    $app = Get-Process -Name 'HsAuto.Maintenance' -ErrorAction SilentlyContinue |
+    $app = Get-Process -Name 'AtlasAuto', 'HsAuto.Offline', 'HsAuto.Maintenance' -ErrorAction SilentlyContinue |
         Where-Object { $_.SessionId -eq $sessionId -and $_.Path } |
         ForEach-Object { Split-Path -Parent $_.Path } |
         Where-Object { Test-Path -LiteralPath (Join-Path $_ 'HsAuto.Core.dll') -PathType Leaf } |
         Select-Object -First 1
     if (-not $app) {
         $downloads = Join-Path $env:USERPROFILE 'Downloads'
-        $app = Get-ChildItem -LiteralPath $downloads -Directory -Filter 'HsAuto-Maintenance-win-x64*' -ErrorAction SilentlyContinue |
+        $app = Get-ChildItem -LiteralPath $downloads -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -like 'HsAuto-Offline-win-x64*' -or $_.Name -like 'HsAuto-Maintenance-win-x64*' } |
             Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'HsAuto.Core.dll') -PathType Leaf } |
-            ForEach-Object { Get-Item -LiteralPath (Join-Path $_.FullName 'HsAuto.Maintenance.exe') -ErrorAction SilentlyContinue } |
+            ForEach-Object {
+                Get-Item -LiteralPath (Join-Path $_.FullName 'AtlasAuto.exe'), (Join-Path $_.FullName 'HsAuto.Offline.exe'), (Join-Path $_.FullName 'HsAuto.Maintenance.exe') -ErrorAction SilentlyContinue
+            } |
             Sort-Object LastWriteTime -Descending |
             Select-Object -First 1 -ExpandProperty DirectoryName
     }
     if (-not $app) {
-        Show-Message 'Unable to find the HsAuto Maintenance installation. Start HsAuto and try again.'
+        Show-Message 'Unable to find the HsAuto installation. Start HsAuto and try again.'
         exit 1
     }
-    $helper = Join-Path $PSScriptRoot 'HsModAutoLogin.dll'
-    $dotnet = Join-Path $env:ProgramFiles 'dotnet\dotnet.exe'
+    $app
+}
+
+# Shows every HsAuto account (in HsAuto's order) and returns the id picked,
+# or nothing if the window is closed. The last pick is preselected next time.
+function Select-HsAutoAccount([string]$app) {
+    $raw = & $dotnet $helper $app $PSCommandPath '-' 'list'
+    if ($LASTEXITCODE -ne 0 -or -not $raw) {
+        Show-Message 'Unable to read the HsAuto account list.'
+        exit 1
+    }
+    $json = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(($raw -join '').Trim()))
+    # Windows PowerShell emits a JSON array as one object; unroll it.
+    $accounts = @((ConvertFrom-Json $json) | ForEach-Object { $_ })
+    if ($accounts.Count -eq 0) {
+        Show-Message 'HsAuto has no accounts yet. Add one in HsAuto first.'
+        exit 1
+    }
+    $lastFile = Join-Path $env:LOCALAPPDATA 'HsMod\last-hsauto-account.txt'
+    $last = if (Test-Path -LiteralPath $lastFile) { (Get-Content -LiteralPath $lastFile -Raw).Trim() } else { '' }
+
+    Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+    [xml]$xaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="HsMod - 选择账户" Width="560" Height="420" MinWidth="420" MinHeight="260"
+        WindowStartupLocation="CenterScreen" Topmost="True" FontSize="14"
+        FontFamily="Microsoft YaHei UI, Segoe UI">
+  <Grid Margin="12">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+    <TextBlock Text="用哪个 HsAuto 账户启动炉石（HsMod）？双击或回车启动。" Margin="0,0,0,8" TextWrapping="Wrap"/>
+    <ListView x:Name="List" Grid.Row="1" SelectionMode="Single">
+      <ListView.ItemContainerStyle>
+        <Style TargetType="ListViewItem">
+          <Setter Property="IsEnabled" Value="{Binding Enabled}"/>
+          <Setter Property="Padding" Value="2,4"/>
+        </Style>
+      </ListView.ItemContainerStyle>
+      <ListView.View>
+        <GridView>
+          <GridViewColumn Header="#" Width="36" DisplayMemberBinding="{Binding Index}"/>
+          <GridViewColumn Header="账户" Width="200" DisplayMemberBinding="{Binding Name}"/>
+          <GridViewColumn Header="备注" Width="150" DisplayMemberBinding="{Binding Note}"/>
+          <GridViewColumn Header="区服" Width="50" DisplayMemberBinding="{Binding Region}"/>
+          <GridViewColumn Header="状态" Width="80">
+            <GridViewColumn.CellTemplate>
+              <DataTemplate>
+                <TextBlock Text="{Binding Status}" Foreground="{Binding StatusColor}"/>
+              </DataTemplate>
+            </GridViewColumn.CellTemplate>
+          </GridViewColumn>
+        </GridView>
+      </ListView.View>
+    </ListView>
+    <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,10,0,0">
+      <Button x:Name="Ok" Content="启动" Width="90" Height="30" IsDefault="True" Margin="0,0,8,0"/>
+      <Button Content="取消" Width="90" Height="30" IsCancel="True"/>
+    </StackPanel>
+  </Grid>
+</Window>
+'@
+    $window = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
+    $list = $window.FindName('List')
+    $ok = $window.FindName('Ok')
+
+    $i = 0
+    $items = foreach ($a in $accounts) {
+        $i++
+        $status = 'OK'; $color = 'Green'; $enabled = $true
+        if (-not $a.hasToken) { $status = '无 token'; $color = 'Gray'; $enabled = $false }
+        elseif ($a.restriction -like '*banned') { $status = '已封禁'; $color = 'Red' }
+        elseif ($a.restriction -like '*suspended') { $status = '已停权'; $color = 'DarkOrange' }
+        [pscustomobject]@{
+            Index = $i; Id = $a.id; Name = $(if ($a.account) { $a.account } else { $a.id.Substring(0, 8) })
+            Note = $a.note; Region = $a.region; Status = $status; StatusColor = $color; Enabled = $enabled
+        }
+    }
+    $items = @($items)
+    $list.ItemsSource = $items
+    $pick = @($items | Where-Object { $_.Enabled -and $_.Id -eq $last }) + @($items | Where-Object Enabled)
+    if ($pick.Count) { $list.SelectedItem = $pick[0] }
+    $ok.IsEnabled = $null -ne $list.SelectedItem
+
+    $script:picked = $null
+    $accept = {
+        $row = $list.SelectedItem
+        if ($row -and $row.Enabled) { $script:picked = $row.Id; $window.Close() }
+    }
+    $list.Add_SelectionChanged({ $ok.IsEnabled = $null -ne $list.SelectedItem })
+    $list.Add_MouseDoubleClick({ & $accept })
+    $ok.Add_Click({ & $accept })
+    $window.Add_ContentRendered({
+        $window.Activate() | Out-Null
+        $window.Topmost = $false
+        if ($list.SelectedItem) {
+            $list.ScrollIntoView($list.SelectedItem)
+            $c = $list.ItemContainerGenerator.ContainerFromItem($list.SelectedItem)
+            if ($c) { $c.Focus() | Out-Null }
+        }
+    })
+    [void]$window.ShowDialog()
+    if ($script:picked) {
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $lastFile) | Out-Null
+        [IO.File]::WriteAllText($lastFile, $script:picked)
+    }
+    $script:picked
+}
+
+$helper = Join-Path $PSScriptRoot 'HsModAutoLogin.dll'
+$dotnet = Join-Path $env:ProgramFiles 'dotnet\dotnet.exe'
+
+if ($PickHsAutoAccount) {
+    if ($Account -or $UseHsAutoToken -or $HsAutoAccount) { throw 'Conflicting HsMod account options.' }
+    $app = Find-HsAutoApp
+    $HsAutoAccount = Select-HsAutoAccount $app
+    if (-not $HsAutoAccount) { exit 0 }
+}
+
+if ($HsAutoAccount) {
+    if ($Account -or $UseHsAutoToken) { throw 'Conflicting HsMod account options.' }
+    $mode = if ($WriteConfigOnly) { 'config' } else { 'launch' }
+    if (-not $app) { $app = Find-HsAutoApp }
     if ($mode -eq 'config') {
         & $dotnet $helper $app $PSCommandPath $HsAutoAccount $mode
         exit $LASTEXITCODE
