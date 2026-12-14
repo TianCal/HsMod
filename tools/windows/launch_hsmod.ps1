@@ -70,8 +70,14 @@ function Set-HsWindowPrefs {
         [IO.File]::WriteAllText($opts, ($lines -join "`r`n") + "`r`n", (New-Object Text.UTF8Encoding($false)))
     }
 }
-if (-not $WriteConfigOnly -and (Get-Process Hearthstone -ErrorAction SilentlyContinue)) {
-    Show-Message 'Hearthstone is already running. Quit it first to switch accounts.'
+# HsMod games run with the BepInEx.HsMod preloader on their command line.
+# HsAuto's own games never do, and may keep running alongside one.
+function Test-HsModGame {
+    [bool](Get-CimInstance Win32_Process -Filter "Name = 'Hearthstone.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -like '*BepInEx.HsMod*' })
+}
+if (-not $WriteConfigOnly -and (Test-HsModGame)) {
+    Show-Message 'An HsMod game is already running. Quit it first to switch accounts.'
     exit 1
 }
 
@@ -235,11 +241,12 @@ if ($HsAutoAccount) {
     $argLine = (@($helper, $app, $PSCommandPath, $HsAutoAccount, $mode) | ForEach-Object { & $q $_ }) -join ' '
     $proc = Start-Process -FilePath $dotnet -ArgumentList $argLine -WindowStyle Hidden -PassThru
     $null = $proc.Handle   # keeps ExitCode readable after the process ends
-    $deadline = (Get-Date).AddSeconds(60)
+    # The helper first waits (up to 180 s) for any HsAuto login in progress.
+    $deadline = (Get-Date).AddSeconds(240)
     while ((Get-Date) -lt $deadline) {
-        if (Get-Process Hearthstone -ErrorAction SilentlyContinue) { exit 0 }
+        if (Test-HsModGame) { exit 0 }
         if ($proc.HasExited) { break }
-        Start-Sleep -Milliseconds 200
+        Start-Sleep -Milliseconds 500
     }
     if (-not $proc.HasExited -or $proc.ExitCode -eq 0) { exit 0 }
     Show-Message 'Unable to start Hearthstone with the HsAuto account. Check that the account is still configured in HsAuto.'

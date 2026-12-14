@@ -5,11 +5,13 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
 
 internal static class HsModAutoLogin
 {
@@ -92,6 +94,7 @@ internal static class HsModAutoLogin
         if (mode != "launch")
             throw new ArgumentException();
 
+        Process game;
         using (var gate = new Mutex(false, @"Local\HsMod.HsAutoLogin"))
         {
             bool acquired;
@@ -101,8 +104,16 @@ internal static class HsModAutoLogin
                 return 1;
             try
             {
-                if (Process.GetProcessesByName("Hearthstone").Length != 0)
+                // HsAuto's own games may run alongside; only one HsMod game
+                // at a time, as they share client.config and HsMod's settings.
+                if (HsModGameRunning())
                     return 1;
+
+                // HsAuto keeps its WEB_TOKEN here while one of its games logs
+                // in (up to 150 s); wait for it so neither game reads the other's.
+                var busy = Stopwatch.StartNew();
+                while (ReadLaunchToken() != null && busy.Elapsed < TimeSpan.FromSeconds(180))
+                    Thread.Sleep(500);
 
                 RemoveConfigLoginOverrides(configPath);
                 writeWebToken.Invoke(null, new object[] { token, region });
@@ -117,19 +128,79 @@ internal static class HsModAutoLogin
                 start.EnvironmentVariables["REGION"] = region;
                 try
                 {
-                    using (Process game = Process.Start(start))
-                        game.WaitForExit(150000);
+                    game = Process.Start(start);
+                    game.WaitForExit(150000);
                 }
                 finally
                 {
                     ClearLaunchToken(writtenToken);
                 }
-                return 0;
             }
             finally
             {
                 gate.ReleaseMutex();
             }
+        }
+        // Stay until the game quits: HsAuto reads this command line to tell
+        // which account the HsMod game belongs to.
+        using (game)
+            game.WaitForExit();
+        return 0;
+    }
+
+    private static bool HsModGameRunning()
+    {
+        foreach (Process process in Process.GetProcessesByName("Hearthstone"))
+        {
+            using (process)
+            {
+                string commandLine = ReadCommandLine(process.Id);
+                if (commandLine != null && commandLine.IndexOf("BepInEx.HsMod", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern SafeProcessHandle OpenProcess(uint access, bool inheritHandle, int processId);
+
+    [DllImport("ntdll.dll")]
+    private static extern int NtQueryInformationProcess(SafeProcessHandle process, int informationClass, IntPtr information, int length, out int returnLength);
+
+    // ProcessCommandLineInformation (60) needs only PROCESS_QUERY_LIMITED_INFORMATION.
+    private static string ReadCommandLine(int processId)
+    {
+        try
+        {
+            using (SafeProcessHandle handle = OpenProcess(0x1000, false, processId))
+            {
+                if (handle.IsInvalid)
+                    return null;
+                int length;
+                NtQueryInformationProcess(handle, 60, IntPtr.Zero, 0, out length);
+                if (length <= 0 || length > 1 << 20)
+                    return null;
+                IntPtr buffer = Marshal.AllocHGlobal(length);
+                try
+                {
+                    int ignored;
+                    if (NtQueryInformationProcess(handle, 60, buffer, length, out ignored) != 0)
+                        return null;
+                    // UNICODE_STRING: ushort Length, ushort MaximumLength, then the buffer pointer.
+                    int byteCount = (ushort)Marshal.ReadInt16(buffer);
+                    IntPtr text = Marshal.ReadIntPtr(buffer, IntPtr.Size);
+                    return text == IntPtr.Zero ? null : Marshal.PtrToStringUni(text, byteCount / 2);
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(buffer);
+                }
+            }
+        }
+        catch
+        {
+            return null;
         }
     }
 
