@@ -478,7 +478,7 @@ namespace HsMod
                     .Select(p => $@"<option value=""{p}""{(settings.keepFirst == p.ToString() ? " selected" : "")}>{Utils.UsedCards.PremiumName(p)}</option>"));
                 body += $@"<p>最少对局数 <input type=""number"" id=""hsMinGames"" min=""0"" value=""{settings.minGames}"" style=""width: 7em;"" />
 范围 <select id=""hsScope"" onchange=""document.getElementById('hsKeepWrap').style.display = this.value === 'all' ? 'none' : ''"">
-<option value=""{Utils.DisenchantSettings.ScopeExtra}""{(extraScope ? " selected" : "")}>多余张数（传说保留 1 张，其他保留 2 张）</option>
+<option value=""{Utils.DisenchantSettings.ScopeExtra}""{(extraScope ? " selected" : "")}>多余张数（传说保留 1 张，其他保留 2 张；只看不到最少对局数的卡，填 0 不筛选）</option>
 <option value=""{Utils.DisenchantSettings.ScopeAll}""{(extraScope ? "" : " selected")}>用得很少（不到最少对局数的卡，各版本全部分解）</option>
 </select>
 <span id=""hsKeepWrap""{(extraScope ? "" : @" style=""display: none;""")}>优先保留 <select id=""hsKeepFirst"">{keepOptions}</select></span>
@@ -529,7 +529,7 @@ function hsSaveSettings() {{
                 string lastRun = file.runs?.LastOrDefault()?.date ?? "?";
                 body += $"<li>常用卡名单：{usedCount} 个卡牌版本（最少对局数 {minGames}，名单更新于 {lastRun}，共 {file.runs?.Count ?? 0} 次）</li>";
                 if (extraScope)
-                    body += $"<li>多余张数：{rows.Count} 种卡，共 {totalCopies} 张</li>";
+                    body += $"<li>多余张数：{rows.Count} 种卡，共 {totalCopies} 张{(minGames > 0 ? $"（只算不到 {minGames} 局的卡）" : "（不按对局数筛选）")}</li>";
                 else
                     body += $"<li>用得很少：{rows.Count} 种卡，共 {totalCopies} 张（各版本全部分解）</li>";
                 body += $"<li>全部分解可得奥术之尘：{totalDust}</li>";

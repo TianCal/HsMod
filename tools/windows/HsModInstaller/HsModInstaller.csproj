@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>HsModInstaller</AssemblyName>
+    <RootNamespace>HsModInstaller</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+    <Product>HsMod 一键安装</Product>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.IO.Compression" />
+    <!-- build.sh 把 payload/ 打包成 obj/payload.zip，装进 exe 里 -->
+    <EmbeddedResource Include="obj/payload.zip" LogicalName="payload.zip" />
+  </ItemGroup>
+</Project>

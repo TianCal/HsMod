@@ -76,7 +76,7 @@
     <h3 style="text-align: center;">卡牌分解</h3><div id="hsSetFilter" style="margin: 0.5em 0; line-height: 1.8;"><b>扩展包</b>（显示 <span id="hsShown">5</span>/5 种卡）
 <button onclick="hsSetAll(true)">全选</button> <button onclick="hsSetAll(false)">全不选</button><br /><label style="white-space: nowrap; margin-right: 1em;" title="2 张，10 尘"><input type="checkbox" class="hsSet" value="1637" checked autocomplete="off" onchange="hsApplySets()" />核心（1）</label> <label style="white-space: nowrap; margin-right: 1em;" title="4 张，210 尘"><input type="checkbox" class="hsSet" value="1897" checked autocomplete="off" onchange="hsApplySets()" />威兹班的工坊（2）</label> <label style="white-space: nowrap; margin-right: 1em;" title="3 张，440 尘"><input type="checkbox" class="hsSet" value="1980" checked autocomplete="off" onchange="hsApplySets()" />深暗领域（2）</label> </div><hr /><p>最少对局数 <input type="number" id="hsMinGames" min="0" value="50" style="width: 7em;" />
 范围 <select id="hsScope" onchange="document.getElementById('hsKeepWrap').style.display = this.value === 'all' ? 'none' : ''">
-<option value="extra" selected>多余张数（传说保留 1 张，其他保留 2 张）</option>
+<option value="extra" selected>多余张数（传说保留 1 张，其他保留 2 张；只看不到最少对局数的卡，填 0 不筛选）</option>
 <option value="all">用得很少（不到最少对局数的卡，各版本全部分解）</option>
 </select>
 <span id="hsKeepWrap">优先保留 <select id="hsKeepFirst"><option value="GOLDEN" selected>金卡</option><option value="NORMAL">普通</option><option value="SIGNATURE">异画</option><option value="DIAMOND">钻石</option></select></span>

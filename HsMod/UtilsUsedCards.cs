@@ -172,7 +172,8 @@ namespace HsMod
 
             // 两种范围：
             //   多余张数：每张卡（各版本合计）按卡组上限保留（传说 1 张，其他 2 张），其余可分解；
-            //            保留时先算分解不了的版本，再按“优先保留”的顺序
+            //            保留时先算分解不了的版本，再按“优先保留”的顺序。
+            //            最少对局数大于 0 时只列不到最少对局数的卡，常用卡的多余张数先留着；为 0 时不按对局数筛选
             //   用得很少：不到最少对局数的卡，每个版本全部分解
             // onlyCardId 不为空时只算这一张卡（分解前按当前收藏重新核对用）
             public static List<Candidate> GetCandidates(UsedCardsFile file, DisenchantSettings.Values settings, string onlyCardId = null)
@@ -205,7 +206,7 @@ namespace HsMod
                     int dbfId = GameUtils.TranslateCardIdToDbId(cardId);
                     file.cards.TryGetValue(dbfId.ToString(), out UsedCardEntry entry);
                     bool used = IsUsed(entry, settings.minGames);
-                    if (!extra && used) continue;
+                    if (used && (!extra || settings.minGames > 0)) continue;
 
                     var owned = new Dictionary<TAG_PREMIUM, int>();
                     var sell = new Dictionary<TAG_PREMIUM, int>();
