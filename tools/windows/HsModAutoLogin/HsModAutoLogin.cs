@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Net.NetworkInformation;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -97,17 +98,20 @@ internal static class HsModAutoLogin
         Process game;
         using (var gate = new Mutex(false, @"Local\HsMod.HsAutoLogin"))
         {
+            // Another HsMod launch keeps the gate while its game reads the
+            // launch token (up to 150 s); queue behind it instead of failing.
             bool acquired;
-            try { acquired = gate.WaitOne(0); }
+            try { acquired = gate.WaitOne(TimeSpan.FromSeconds(200)); }
             catch (AbandonedMutexException) { acquired = true; }
             if (!acquired)
                 return 1;
             try
             {
-                // HsAuto's own games may run alongside; only one HsMod game
-                // at a time, as they share client.config and HsMod's settings.
+                // A second HsMod game shares HsMod's settings, so give it a
+                // free web server port; the configured one is already taken.
+                string portArgument = "";
                 if (HsModGameRunning())
-                    return 1;
+                    portArgument = " --port " + FreePort(58745);
 
                 // HsAuto keeps its WEB_TOKEN here while one of its games logs
                 // in (up to 150 s); wait for it so neither game reads the other's.
@@ -122,7 +126,7 @@ internal static class HsModAutoLogin
                     throw new InvalidOperationException();
 
                 var start = new ProcessStartInfo(Path.Combine(gameDirectory, "Hearthstone.exe"),
-                    "-launch --doorstop-target-assembly \"" + preloader + "\"");
+                    "-launch --doorstop-target-assembly \"" + preloader + "\"" + portArgument);
                 start.UseShellExecute = false;
                 start.WorkingDirectory = gameDirectory;
                 start.EnvironmentVariables["REGION"] = region;
@@ -160,6 +164,15 @@ internal static class HsModAutoLogin
             }
         }
         return false;
+    }
+
+    private static int FreePort(int first)
+    {
+        var used = new HashSet<int>(IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Select(e => e.Port));
+        for (int port = first; port < first + 200; port++)
+            if (!used.Contains(port))
+                return port;
+        throw new InvalidOperationException("No free HsMod web server port.");
     }
 
     [DllImport("kernel32.dll", SetLastError = true)]

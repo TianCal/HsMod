@@ -71,15 +71,13 @@ function Set-HsWindowPrefs {
     }
 }
 # HsMod games run with the BepInEx.HsMod preloader on their command line.
-# HsAuto's own games never do, and may keep running alongside one.
-function Test-HsModGame {
-    [bool](Get-CimInstance Win32_Process -Filter "Name = 'Hearthstone.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -like '*BepInEx.HsMod*' })
+# HsAuto's own games never do. Several HsMod games (one per account) may run at once.
+function Get-HsModGameIds {
+    @(Get-CimInstance Win32_Process -Filter "Name = 'Hearthstone.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -like '*BepInEx.HsMod*' } |
+        ForEach-Object { $_.ProcessId })
 }
-if (-not $WriteConfigOnly -and (Test-HsModGame)) {
-    Show-Message 'An HsMod game is already running. Quit it first to switch accounts.'
-    exit 1
-}
+$runningGames = if ($WriteConfigOnly) { @() } else { Get-HsModGameIds }
 
 # Prefer the running HsAuto (the offline build AtlasAuto, or an older HsAuto.Offline / Maintenance build), then the newest install in Downloads.
 function Find-HsAutoApp {
@@ -241,10 +239,11 @@ if ($HsAutoAccount) {
     $argLine = (@($helper, $app, $PSCommandPath, $HsAutoAccount, $mode) | ForEach-Object { & $q $_ }) -join ' '
     $proc = Start-Process -FilePath $dotnet -ArgumentList $argLine -WindowStyle Hidden -PassThru
     $null = $proc.Handle   # keeps ExitCode readable after the process ends
-    # The helper first waits (up to 180 s) for any HsAuto login in progress.
-    $deadline = (Get-Date).AddSeconds(240)
+    # The helper first waits for another HsMod game still logging in (up to
+    # 200 s), then for any HsAuto login in progress (up to 180 s).
+    $deadline = (Get-Date).AddSeconds(420)
     while ((Get-Date) -lt $deadline) {
-        if (Test-HsModGame) { exit 0 }
+        if (@(Get-HsModGameIds | Where-Object { $runningGames -notcontains $_ }).Count) { exit 0 }
         if ($proc.HasExited) { break }
         Start-Sleep -Milliseconds 500
     }
@@ -273,7 +272,6 @@ if ($UseHsAutoToken) {
         Show-Message "No login token for $who. Log in at https://us.battle.net/login/en/?app=wtcg, copy the localhost:0 address, then run set_token.ps1 $Account"
         exit 1
     }
-    # Only one game at a time: both accounts share client.config and HsMod's settings.
     $token = (Get-Content -LiteralPath $tokenFile -Raw).Trim()
     
     # Env is the token's first two characters (US-..., EU-...), except China.
@@ -299,5 +297,12 @@ Write-Output "client.config written for $who (Env = $envHost)."
 if ($WriteConfigOnly) { exit 0 }
 $preloader = Join-Path $PSScriptRoot 'BepInEx.HsMod\core\BepInEx.Preloader.dll'
 $doorstopArgs = '--doorstop-target-assembly "' + $preloader + '"'
+# Games share HsMod's settings: a second one needs its own web server port.
+if ($runningGames.Count) {
+    $used = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | ForEach-Object { [int]$_.LocalPort })
+    $port = 58745
+    while ($used -contains $port) { $port++ }
+    $doorstopArgs += " --port $port"
+}
 Set-HsWindowPrefs
 Start-Process -FilePath (Join-Path $PSScriptRoot 'Hearthstone.exe') -ArgumentList $doorstopArgs -WorkingDirectory $PSScriptRoot
